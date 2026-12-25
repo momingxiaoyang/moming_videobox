@@ -1,12 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="{{ 'native-mpv-playing' if (external_open and native_mpv) else '' }}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>视频收纳箱 · 短视频播放器</title>
   <style>
     /* Critical inline splash screen rendered immediately before external CSS/JS load */
-    html, body { margin: 0; padding: 0; background: #0d0e14; color: #f4f5f8; }
+    html, body { margin: 0; padding: 0; background: {{ '#000000' if external_open else '#0d0e14' }}; color: #f4f5f8; }
+    html.native-mpv-playing, html.native-mpv-playing body { background: transparent !important; }
+    html.native-mpv-playing #app > .sidebar,
+    html.native-mpv-playing #app > .main-content { visibility: hidden !important; }
     .app-splash {
       position: fixed;
       inset: 0;
@@ -104,10 +107,12 @@
     }
   </style>
   <link rel="stylesheet" href="/static/css/app.css?v=3.0" />
+  <script>window.__VB_BOOT_OPEN__ = {{ boot_open|tojson }};</script>
   <script defer src="/static/vendor/hls.min.js"></script>
   <script defer src="/static/js/app.js?v=3.0"></script>
 </head>
-<body>
+<body class="{{ 'native-mpv-playing' if (external_open and native_mpv) else '' }}">
+  {% if not external_open %}
   <!-- Opening Splash Animation -->
   <div id="app-splash" class="app-splash">
     <div class="splash-logo-wrap">
@@ -123,6 +128,7 @@
     <div class="splash-sub">全格式 · 极速加载 · 短视频刷片</div>
     <div class="splash-bar-track"><div class="splash-bar-fill"></div></div>
   </div>
+  {% endif %}
   <div id="app" class="app-shell">
     <!-- Left Navigation Sidebar -->
     <aside class="sidebar">

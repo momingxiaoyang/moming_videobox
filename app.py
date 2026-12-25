@@ -319,7 +319,15 @@ def _guess_video_mime(file_path: str) -> str:
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    with _open_lock:
+        boot_open = dict(_open_payload) if _open_payload else None
+    has_ext = bool(boot_open and boot_open.get("videos"))
+    return render_template(
+        "index.html",
+        external_open=has_ext,
+        native_mpv=mpv_registry.is_active_backend(),
+        boot_open=boot_open,
+    )
 
 
 @app.route("/api/state")
@@ -619,6 +627,9 @@ def api_stream_info(video_id: str):
         return jsonify({"error": "视频文件不存在"}), 404
     meta = _ensure_video_meta(file_path)
     social = store.get_social_snapshot()
+    active_mpv = mpv_registry.is_active_backend()
+    host = mpv_registry.get_host("main") if active_mpv else None
+    mpv_prestarted = bool(host is not None and host._active_video_id == video_id)
     return jsonify({
         "id": video_id,
         "duration": meta.get("duration", 0.0),
@@ -628,7 +639,9 @@ def api_stream_info(video_id: str):
         "acodec": meta.get("acodec", ""),
         "has_audio": meta.get("has_audio", True),
         "direct_play": bool(meta.get("direct_play", False)),
-        "native_mpv": mpv_registry.is_active_backend(),
+        "native_mpv": active_mpv,
+        "mpv_prestarted": mpv_prestarted,
+        "mpv_state": host.get_snapshot() if mpv_prestarted else None,
         "rotation": store.get_video_rotation(video_id),
         "stretch": store.get_video_stretch(video_id),
         "is_favorite": video_id in social["favorites"],
@@ -1241,22 +1254,49 @@ def main() -> None:
 
         _set_windows_app_id()
         mpv_registry.enable_desktop_mode()
+        with _open_lock:
+            init_open = dict(_open_payload) if _open_payload else None
+        has_init_video = bool(init_open and init_open.get("target_video_id"))
         _main_window = webview.create_window(
             title="视频收纳箱 · 短视频播放器",
             url=url,
             width=1400,
             height=880,
             min_size=(960, 620),
-            background_color="#121318",
+            background_color="#000000" if has_init_video else "#121318",
         )
-        main_host = mpv_registry.register_window("main", _main_window, initial_visible=False) if mpv_registry.is_active_backend() else None
+        main_host = (
+            mpv_registry.register_window("main", _main_window, initial_visible=has_init_video)
+            if mpv_registry.is_active_backend()
+            else None
+        )
 
         def _on_main_shown():
             if IS_WINDOWS:
                 _apply_window_icon(_main_window)
                 _focus_main_window()
-            if main_host is not None:
-                main_host.attach()
+            if main_host is not None and main_host.attach() and has_init_video:
+                try:
+                    vid = init_open["target_video_id"]
+                    fpath = store.get_video_path(vid)
+                    if fpath and os.path.isfile(fpath):
+                        prefs = store.get_preferences()
+                        main_host.load_file(
+                            file_path=fpath,
+                            video_id=vid,
+                            start_time=0.0,
+                            paused=False,
+                            speed=float(prefs.get("speed", 1.0) or 1.0),
+                            volume=float(prefs.get("volume", 0.9) if prefs.get("volume") is not None else 0.9),
+                            muted=bool(prefs.get("muted", False)),
+                            loop=prefs.get("play_mode") == "loop",
+                            rotation=store.get_video_rotation(vid),
+                            stretch=store.get_video_stretch(vid),
+                            fit_mode=str(prefs.get("fit_mode") or "contain"),
+                            video_scale=float(prefs.get("video_scale", 1.0) or 1.0),
+                        )
+                except Exception:
+                    pass
 
         _main_window.events.shown += _on_main_shown
         ico_path = BASE_DIR / "static" / "videobox.ico"

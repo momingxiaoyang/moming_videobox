@@ -70,6 +70,7 @@
     hls: null,
     activeHlsVideoId: null,
     nativeMpvActive: false,
+    mpvAdoptedPrestart: false,
     mpv: { time: 0, duration: 0, paused: false, width: 0, height: 0, ready: false },
     loadToken: 0,
     wheelLockUntil: 0,
@@ -1922,8 +1923,13 @@
     el.progressBuffered.style.width = "0%";
     el.timeCurrent.textContent = "00:00";
     el.timeTotal.textContent = formatDuration(video.duration);
-    el.playerLoading.classList.remove("hidden");
-    el.playerLoadingText.textContent = "正在加载视频...";
+    const isAdoptingPrestart = !state.mpvAdoptedPrestart && document.documentElement.classList.contains("native-mpv-playing");
+    if (!isAdoptingPrestart) {
+      el.playerLoading.classList.remove("hidden");
+      el.playerLoadingText.textContent = "正在加载视频...";
+    } else {
+      el.playerLoading.classList.add("hidden");
+    }
 
     updatePlayerSocialUI();
     if (state.drawerOpen) {
@@ -1934,7 +1940,7 @@
       }
     }
 
-    destroyMediaPipeline(state.nativeMpvActive);
+    destroyMediaPipeline(state.nativeMpvActive || document.documentElement.classList.contains("native-mpv-playing"));
     el.mainVideo.poster = state.preferences.cover_mode ? getThumbUrl(video) : "";
     state.currentRotation = Number(state.videoRotations[video.id] || 0);
     const savedSt = state.videoStretches[video.id];
@@ -1981,6 +1987,30 @@
         state.nativeMpvActive = true;
         document.documentElement.classList.add("native-mpv-playing");
         document.body.classList.add("native-mpv-playing");
+
+        if (info.mpv_prestarted && !state.mpvAdoptedPrestart) {
+          state.mpvAdoptedPrestart = true;
+          const ms = info.mpv_state || {};
+          state.mpv = {
+            time: Number(ms.time_pos || 0),
+            duration: Number(ms.duration || info.duration || 0),
+            paused: Boolean(ms.paused),
+            width: Number(ms.width || info.width || 0),
+            height: Number(ms.height || info.height || 0),
+            ready: Boolean(ms.ready),
+          };
+          el.playerLoading.classList.add("hidden");
+          el.btnPlayPause.textContent = state.mpv.paused ? "▶" : "⏸";
+          if (state.mpv.duration > 0) {
+            el.timeTotal.textContent = formatDuration(state.mpv.duration);
+          }
+          el.timeCurrent.textContent = formatDuration(state.mpv.time);
+          syncMpvBounds();
+          updateVideoViewport();
+          return;
+        }
+        state.mpvAdoptedPrestart = true;
+
         state.mpv = {
           time: 0,
           duration: info.duration || 0,
@@ -4054,38 +4084,42 @@
     const splash = $("app-splash");
     if (!splash || splash.dataset.dismissed) return;
     splash.dataset.dismissed = "1";
-    const minWait = fast ? 220 : 520;
+    const minWait = fast ? 140 : 320;
     const elapsed = performance.now() - BOOT_STARTED_AT;
     const delay = Math.max(0, minWait - elapsed);
     setTimeout(() => {
       splash.classList.add("fade-out");
-      setTimeout(() => splash.remove(), 380);
+      setTimeout(() => splash.remove(), 280);
     }, delay);
+  }
+
+  function _applyOpenFilePayload(res) {
+    state.lastOpenSeq = res.seq || state.lastOpenSeq;
+    state.tempBox = {
+      id: "__temp_dir__",
+      name: res.box_name || "当前文件夹",
+      path: res.dir_path || "",
+      video_count: res.videos.length,
+      videos: res.videos,
+      is_temp: true,
+      exists: true,
+      total_size: res.videos.reduce((acc, v) => acc + (v.size || 0), 0),
+      preview_thumbs: res.videos.slice(0, 4).map((v) => v.thumb_url),
+    };
+    openPlayer("__temp_dir__", res.videos, res.start_index || 0, {
+      isRandomFeed: false,
+      forceDrawerClosed: true,
+      externalSession: true,
+    });
+    renderSidebar();
+    renderOverview();
   }
 
   async function checkPendingOpenFile() {
     try {
       const res = await api(`/api/open-file/pending?after_seq=${state.lastOpenSeq || 0}`);
       if (res && res.has_new && Array.isArray(res.videos) && res.videos.length) {
-        state.lastOpenSeq = res.seq || state.lastOpenSeq;
-        state.tempBox = {
-          id: "__temp_dir__",
-          name: res.box_name || "当前文件夹",
-          path: res.dir_path || "",
-          video_count: res.videos.length,
-          videos: res.videos,
-          is_temp: true,
-          exists: true,
-          total_size: res.videos.reduce((acc, v) => acc + (v.size || 0), 0),
-          preview_thumbs: res.videos.slice(0, 4).map((v) => v.thumb_url),
-        };
-        openPlayer("__temp_dir__", res.videos, res.start_index || 0, {
-          isRandomFeed: false,
-          forceDrawerClosed: true,
-          externalSession: true,
-        });
-        renderSidebar();
-        renderOverview();
+        _applyOpenFilePayload(res);
         return true;
       }
     } catch (_) {}
@@ -4094,16 +4128,26 @@
 
   window.__vbCheckPendingOpen = () => checkPendingOpenFile();
 
-  // Boot: check external opened video in parallel with initial library state so playback & splash finish fast
-  Promise.all([
-    checkPendingOpenFile(),
+  // Boot: if opened directly with a video file, start player immediately without waiting on splash or 71-box state
+  const bootOpen = window.__VB_BOOT_OPEN__;
+  if (bootOpen && Array.isArray(bootOpen.videos) && bootOpen.videos.length) {
+    _applyOpenFilePayload(bootOpen);
+    dismissSplash(true);
     loadInitialState().catch((err) => {
       toast(`初始化失败: ${err.message}`);
       return null;
-    }),
-  ]).then(([openedExternal]) => {
-    dismissSplash(Boolean(openedExternal));
-  });
+    });
+  } else {
+    Promise.all([
+      checkPendingOpenFile(),
+      loadInitialState().catch((err) => {
+        toast(`初始化失败: ${err.message}`);
+        return null;
+      }),
+    ]).then(([openedExternal]) => {
+      dismissSplash(Boolean(openedExternal));
+    });
+  }
   setInterval(checkPendingOpenFile, 1800);
   window.addEventListener("beforeunload", () => {
     try {

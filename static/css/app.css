@@ -2383,6 +2383,18 @@ body.native-mpv-playing #main-video {
   display: none !important;
 }
 
+body.native-mpv-playing .player-top-bar,
+body.native-mpv-playing .player-info-overlay,
+body.native-mpv-playing .player-side-actions,
+body.native-mpv-playing .player-controls-bar {
+  animation: vbHudFadeIn 0.16s ease-out both;
+}
+
+@keyframes vbHudFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 @media (max-width: 900px) {
   .sidebar {
     width: 190px;
