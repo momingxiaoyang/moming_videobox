@@ -60,6 +60,54 @@ _open_seq = 0
 _open_payload = None
 
 
+def _set_windows_app_id() -> None:
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VideoBox.Desktop.Player.v4")
+    except Exception:
+        pass
+
+
+def _apply_window_icon(win_obj) -> None:
+    if not IS_WINDOWS or win_obj is None:
+        return
+    ico_path = BASE_DIR / "static" / "videobox.ico"
+    if not ico_path.is_file():
+        return
+    try:
+        import ctypes
+        import webview.platforms.winforms as wf
+        from System import Action
+        from System.Drawing import Icon
+
+        form = wf.BrowserView.instances.get(win_obj.uid)
+        if form is None:
+            return
+
+        def _set():
+            try:
+                ico = Icon(str(ico_path))
+                form.ShowIcon = True
+                form.ShowInTaskbar = True
+                form.Icon = ico
+                hwnd = int(form.Handle.ToInt64())
+                # WM_SETICON = 0x0080; ICON_SMALL = 0, ICON_BIG = 1
+                big_h = ctypes.windll.user32.LoadImageW(None, str(ico_path), 1, 48, 48, 0x0010)
+                small_h = ctypes.windll.user32.LoadImageW(None, str(ico_path), 1, 16, 16, 0x0010)
+                if big_h:
+                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 1, big_h)
+                if small_h:
+                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 0, small_h)
+            except Exception:
+                pass
+
+        form.Invoke(Action(_set))
+    except Exception:
+        pass
+
+
 def _focus_main_window() -> None:
     if _main_window is None:
         return
@@ -1037,7 +1085,12 @@ def api_open_mini_window():
 
                         if mpv_registry.is_active_backend():
                             mini_host = mpv_registry.register_window(win_id, w, initial_visible=True)
-                            w.events.shown += lambda: mini_host.attach()
+                            def _on_mini_shown():
+                                _apply_window_icon(w)
+                                mini_host.attach()
+                            w.events.shown += _on_mini_shown
+                        else:
+                            w.events.shown += lambda: _apply_window_icon(w)
 
                         def _on_closed():
                             mpv_registry.remove_host(win_id)
@@ -1186,6 +1239,7 @@ def main() -> None:
     try:
         import webview
 
+        _set_windows_app_id()
         mpv_registry.enable_desktop_mode()
         _main_window = webview.create_window(
             title="视频收纳箱 · 短视频播放器",
@@ -1199,6 +1253,7 @@ def main() -> None:
 
         def _on_main_shown():
             if IS_WINDOWS:
+                _apply_window_icon(_main_window)
                 _focus_main_window()
             if main_host is not None:
                 main_host.attach()

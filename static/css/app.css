@@ -2360,6 +2360,7 @@ html, body {
 }
 
 /* Native libmpv transparent HUD overlay */
+html.native-mpv-playing,
 body.native-mpv-playing,
 body.native-mpv-playing #app,
 body.native-mpv-playing #player-overlay,
@@ -2367,8 +2368,10 @@ body.native-mpv-playing #player-stage {
   background: transparent !important;
 }
 
-body.native-mpv-playing #app {
+body.native-mpv-playing #app > .sidebar,
+body.native-mpv-playing #app > .main-content {
   visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 body.native-mpv-playing #video-container {

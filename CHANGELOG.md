@@ -4,6 +4,15 @@
 
 ---
 
+## [v4.1] 2026-12-26 01:22
+### 问题修复
+- **修复 `libmpv` 播放时黑屏仅听声音、看不到画面与操作界面的问题**：
+  - 修复 [app.css](file:///G:/secert/VideoBox/static/css/app.css) 与 [app.js](file:///G:/secert/VideoBox/static/js/app.js) 中误将包含 `#player-overlay` 的 `#app` 整体隐藏、且未同步将 `html` 背景设为透明的问题（同步修复 [mini_player.html](file:///G:/secert/VideoBox/templates/mini_player.html) 小窗 `html` 透明），现在 `libmpv` 视频画面与顶部/底部/右侧操作 HUD 均正常清晰叠加显示。
+- **修复 Windows 任务栏底部仍显示 Anaconda/Spyder 图标的问题**：
+  - 在 [app.py](file:///G:/secert/VideoBox/app.py) 创建桌面窗口前调用 Win32 `SetCurrentProcessExplicitAppUserModelID`，并在主窗口与多开小窗显示后主动通过 `WM_SETICON` 绑定 `videobox.ico` 大/小图标，确保任务栏图标与窗口图标统一为粉色 VideoBox 图标。
+
+---
+
 ## [v4.0] 2026-12-26 01:18
 ### 核心播放引擎升级（`libmpv` 原生硬解内核）
 - **全面接入便携版 `libmpv` (`mpv v0.42` + `D3D11VA` GPU 硬件解码)**：

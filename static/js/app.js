@@ -1876,6 +1876,7 @@
     }
     if (state.nativeMpvActive && !keepMpvSurface) {
       state.nativeMpvActive = false;
+      document.documentElement.classList.remove("native-mpv-playing");
       document.body.classList.remove("native-mpv-playing");
       mpvControl("stop");
     }
@@ -1978,6 +1979,7 @@
 
       if (info.native_mpv) {
         state.nativeMpvActive = true;
+        document.documentElement.classList.add("native-mpv-playing");
         document.body.classList.add("native-mpv-playing");
         state.mpv = {
           time: 0,
@@ -2017,6 +2019,7 @@
 
       if (state.nativeMpvActive) {
         state.nativeMpvActive = false;
+        document.documentElement.classList.remove("native-mpv-playing");
         document.body.classList.remove("native-mpv-playing");
         mpvControl("stop");
       }
