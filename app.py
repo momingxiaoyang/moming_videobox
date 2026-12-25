@@ -51,6 +51,8 @@ def _disable_app_shell_cache(resp):
 
 store = LibraryStore()
 _main_window = None
+_app_shutting_down = False
+_main_window_closed = False
 _server_url = ""
 _mini_windows = {}
 _mini_windows_lock = threading.Lock()
@@ -227,7 +229,7 @@ def _try_forward_to_running_instance(port: int, file_path: str) -> bool:
         try:
             with urllib.request.urlopen(f"{base}/api/ping", timeout=0.6) as resp:
                 info = json.loads(resp.read().decode("utf-8"))
-            if info.get("app") != "VideoBox":
+            if info.get("app") != "VideoBox" or not info.get("ok") or info.get("closing"):
                 continue
             req = urllib.request.Request(
                 f"{base}/api/open-file",
@@ -1153,11 +1155,15 @@ def api_mini_window_topmost(win_id: str):
 
 @app.route("/api/ping")
 def api_ping():
+    if _app_shutting_down or _main_window_closed:
+        return jsonify({"app": "VideoBox", "ok": False, "closing": True}), 503
     return jsonify({"app": "VideoBox", "ok": True})
 
 
 @app.route("/api/open-file", methods=["POST"])
 def api_open_file():
+    if _app_shutting_down or _main_window_closed:
+        return jsonify({"ok": False, "error": "应用正在关闭"}), 503
     data = request.get_json(silent=True) or {}
     file_path = (data.get("path") or "").strip()
     if not file_path:
@@ -1212,17 +1218,40 @@ def _find_free_port(preferred: int = 18765) -> int:
         return s.getsockname()[1]
 
 
+def _acquire_startup_mutex():
+    if not IS_WINDOWS:
+        return None
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\VideoBox_Starting_Lock")
+        return h or None
+    except Exception:
+        return None
+
+
+def _release_startup_mutex(handle) -> None:
+    if not IS_WINDOWS or not handle:
+        return
+    try:
+        import ctypes
+        ctypes.windll.kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def main() -> None:
-    global _main_window, _server_url
+    global _main_window, _server_url, _app_shutting_down, _main_window_closed
     parser = argparse.ArgumentParser(description="视频收纳箱 · 短视频播放器")
     parser.add_argument("file_path", nargs="?", default=None, help="要立即播放的本地视频文件路径")
     parser.add_argument("--web", action="store_true", help="仅启动服务并在浏览器中打开")
     parser.add_argument("--port", type=int, default=0, help="指定监听端口")
     args = parser.parse_args()
 
+    startup_mutex = _acquire_startup_mutex()
     target_file = (args.file_path or "").strip() or None
     preferred_port = args.port or 18765
     if target_file and _try_forward_to_running_instance(preferred_port, target_file):
+        _release_startup_mutex(startup_mutex)
         return
 
     if target_file:
@@ -1238,6 +1267,7 @@ def main() -> None:
     atexit.register(_cleanup_running_port, port)
 
     if args.web:
+        _release_startup_mutex(startup_mutex)
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
         app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False)
         return
@@ -1250,6 +1280,7 @@ def main() -> None:
     threading.Thread(target=_media, daemon=True).start()
 
     try:
+        import time as _t
         import webview
 
         _set_windows_app_id()
@@ -1270,6 +1301,14 @@ def main() -> None:
             if mpv_registry.is_active_backend()
             else None
         )
+
+        # Wait briefly until Flask port is bound before releasing startup lock so rapid clicks forward cleanly
+        for _ in range(25):
+            if not _is_port_free(port):
+                break
+            _t.sleep(0.02)
+        _release_startup_mutex(startup_mutex)
+        startup_mutex = None
 
         def _on_main_shown():
             if IS_WINDOWS:
@@ -1298,17 +1337,47 @@ def main() -> None:
                 except Exception:
                     pass
 
+        def _on_main_closing():
+            global _app_shutting_down
+            _app_shutting_down = True
+            _cleanup_running_port(port)
+
+        def _on_main_closed():
+            global _app_shutting_down, _main_window_closed
+            _app_shutting_down = True
+            _main_window_closed = True
+            _cleanup_running_port(port)
+            with _mini_windows_lock:
+                minis = list(_mini_windows.values())
+                _mini_windows.clear()
+            for mw in minis:
+                try:
+                    mw.destroy()
+                except Exception:
+                    pass
+
         _main_window.events.shown += _on_main_shown
+        _main_window.events.closing += _on_main_closing
+        _main_window.events.closed += _on_main_closed
         ico_path = BASE_DIR / "static" / "videobox.ico"
         start_kwargs = {}
         if IS_WINDOWS and ico_path.exists():
             start_kwargs["icon"] = str(ico_path)
         webview.start(**start_kwargs)
     except Exception as exc:
+        try:
+            import traceback
+            (DATA_DIR / "last_error.log").write_text(traceback.format_exc(), encoding="utf-8")
+        except Exception:
+            pass
         print(f"[VideoBox] Desktop WebView fallback to browser ({exc})", file=sys.stderr)
         webbrowser.open(url)
         server_thread.join()
     finally:
+        _app_shutting_down = True
+        _main_window_closed = True
+        _release_startup_mutex(startup_mutex)
+        _cleanup_running_port(port)
         try:
             mpv_registry.terminate_all()
         except Exception:
@@ -1317,7 +1386,6 @@ def main() -> None:
             _media().kill_all_ffmpeg()
         except Exception:
             pass
-        _cleanup_running_port(port)
 
 
 if __name__ == "__main__":

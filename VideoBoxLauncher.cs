@@ -1,10 +1,12 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 [assembly: AssemblyTitle("VideoBox 视频收纳箱")]
 [assembly: AssemblyProduct("VideoBox 视频收纳箱")]
@@ -181,9 +183,10 @@ class Program
         return sb.ToString();
     }
 
-    static bool TryForwardDirectToRunningInstance(string baseDir, string filePath)
+    static int TryForwardDirectToRunningInstance(string baseDir, string filePath)
     {
-        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        // Returns: 1 = forwarded ok, 0 = not running, -1 = closing (503)
+        if (string.IsNullOrWhiteSpace(filePath)) return 0;
 
         int recordedPort = 0;
         try
@@ -202,6 +205,7 @@ class Program
             ? new int[] { recordedPort, 18765 }
             : new int[] { 18765 };
 
+        bool sawClosing = false;
         foreach (int port in candidates)
         {
             // Avoid 2-second Windows loopback TCP SYN stall when nothing is listening
@@ -221,6 +225,12 @@ class Program
                     string body = sr.ReadToEnd();
                     if (body.IndexOf("VideoBox", StringComparison.Ordinal) < 0)
                         continue;
+                    if (body.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        body.IndexOf("\"ok\": true", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        sawClosing = true;
+                        continue;
+                    }
                 }
 
                 string json = "{\"path\":\"" + EscapeJsonString(filePath) + "\"}";
@@ -243,15 +253,23 @@ class Program
                     if (resBody.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         resBody.IndexOf("\"ok\": true", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        return true;
+                        return 1;
                     }
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse errResp = wex.Response as HttpWebResponse;
+                if (errResp != null && (int)errResp.StatusCode == 503)
+                {
+                    sawClosing = true;
                 }
             }
             catch
             {
             }
         }
-        return false;
+        return sawClosing ? -1 : 0;
     }
 
     static bool IsValidPythonw(string path)
@@ -310,7 +328,53 @@ class Program
     static string QuoteArg(string arg)
     {
         if (string.IsNullOrEmpty(arg)) return "\"\"";
-        return "\"" + arg.Replace("\"", "\\\"") + "\"";
+        StringBuilder sb = new StringBuilder();
+        sb.Append('"');
+        int bsCount = 0;
+        foreach (char c in arg)
+        {
+            if (c == '\\')
+            {
+                bsCount++;
+            }
+            else if (c == '"')
+            {
+                sb.Append('\\', bsCount * 2 + 1).Append('"');
+                bsCount = 0;
+            }
+            else
+            {
+                if (bsCount > 0)
+                {
+                    sb.Append('\\', bsCount);
+                    bsCount = 0;
+                }
+                sb.Append(c);
+            }
+        }
+        if (bsCount > 0)
+        {
+            sb.Append('\\', bsCount * 2);
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    static bool IsColdStartInProgress()
+    {
+        try
+        {
+            Mutex existing;
+            if (Mutex.TryOpenExisting("Local\\VideoBox_Starting_Lock", out existing))
+            {
+                existing.Dispose();
+                return true;
+            }
+        }
+        catch
+        {
+        }
+        return false;
     }
 
     static void LaunchDetachedNoCursorFeedback(string exePath, string argsLine, string workDir)
@@ -337,6 +401,22 @@ class Program
         {
             if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
             if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = argsLine,
+                WorkingDirectory = workDir,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+        }
+        catch
+        {
         }
     }
 
@@ -349,10 +429,27 @@ class Program
         if (args.Length > 0)
         {
             AllowSetForegroundWindow(ASFW_ANY);
-            if (TryForwardDirectToRunningInstance(baseDir, args[0]))
+            int fwd = TryForwardDirectToRunningInstance(baseDir, args[0]);
+            if (fwd == 1)
             {
                 SatisfyShellInputIdle(20);
                 return 0;
+            }
+            // If old instance is mid-shutdown (503) or cold-starting, wait briefly so we don't drop the click or collide on WebView2 UserDataFolder
+            if (fwd == -1 || IsColdStartInProgress())
+            {
+                for (int i = 0; i < 12; i++)
+                {
+                    Thread.Sleep(120);
+                    fwd = TryForwardDirectToRunningInstance(baseDir, args[0]);
+                    if (fwd == 1)
+                    {
+                        SatisfyShellInputIdle(20);
+                        return 0;
+                    }
+                    if (fwd == 0 && !IsColdStartInProgress())
+                        break;
+                }
             }
         }
 

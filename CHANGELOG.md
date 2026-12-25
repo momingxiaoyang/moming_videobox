@@ -4,6 +4,14 @@
 
 ---
 
+## [v4.3] 2026-12-26 01:36
+### 稳定性修复
+- **修复双击视频偶尔打不开的竞态问题**：
+  - 修复关闭窗口瞬间立即双击下一个视频时的单实例竞态：在 [app.py](file:///G:/secert/VideoBox/app.py) 中新增 `_app_shutting_down` / `_main_window_closed` 状态，窗口进入关闭流程即清理 `.running_port` 并使 `/api/ping` 与 `/api/open-file` 返回 `503`，同时关闭残留小窗，防止新请求被转发给正在退出的旧进程。
+  - 在 [VideoBoxLauncher.cs](file:///G:/secert/VideoBox/VideoBoxLauncher.cs) 与 [app.py](file:///G:/secert/VideoBox/app.py) 中加入 `Local\VideoBox_Starting_Lock` 冷启动互斥协调与 `503` 短暂退避重试，避免快速连击或刚关闭再打开时发生 WebView2 `UserDataFolder` 冲突；同时完善 Windows `CommandLineToArgvW` 参数转义、`Process.Start` 兜底及 `data/last_error.log` 启动异常记录。
+
+---
+
 ## [v4.2] 2026-12-26 01:28
 ### 启动提速与丝滑体验优化
 - **双击 / 打开方式直接秒开视频（零开场遮罩 · 同步预起播）**：
