@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>视频收纳箱 · 短视频播放器</title>
+  <style>
+    /* Critical inline splash screen rendered immediately before external CSS/JS load */
+    html, body { margin: 0; padding: 0; background: #0d0e14; color: #f4f5f8; }
+    .app-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      background: radial-gradient(circle at 50% 42%, rgba(254, 44, 85, 0.16) 0%, #12131d 36%, #0b0c12 78%);
+      transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1), transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: auto;
+    }
+    .app-splash.fade-out {
+      opacity: 0;
+      transform: scale(1.03);
+      pointer-events: none;
+    }
+    .splash-logo-wrap {
+      position: relative;
+      width: 78px;
+      height: 78px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      animation: vbSplashPop 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .splash-ring {
+      position: absolute;
+      inset: -10px;
+      border-radius: 28px;
+      border: 1.5px solid rgba(254, 44, 85, 0.45);
+      animation: vbSplashPulse 1.6s ease-out infinite;
+    }
+    .splash-icon {
+      width: 74px;
+      height: 74px;
+      border-radius: 22px;
+      background: linear-gradient(135deg, #fe2c55 0%, #ff5c7c 60%, #ff859d 100%);
+      box-shadow: 0 14px 36px rgba(254, 44, 85, 0.42), inset 0 1px 1px rgba(255, 255, 255, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+    }
+    .splash-title {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.8px;
+      background: linear-gradient(90deg, #ffffff 0%, #ffd6df 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: vbSplashUp 0.48s 0.08s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .splash-sub {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.56);
+      letter-spacing: 1.5px;
+      margin-top: -8px;
+      animation: vbSplashUp 0.48s 0.14s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .splash-bar-track {
+      width: 150px;
+      height: 3px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.1);
+      overflow: hidden;
+      margin-top: 4px;
+      animation: vbSplashUp 0.48s 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .splash-bar-fill {
+      width: 55%;
+      height: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, transparent, #fe2c55, #ff859d, transparent);
+      animation: vbSplashSlide 1.05s ease-in-out infinite;
+    }
+    @keyframes vbSplashPop {
+      from { opacity: 0; transform: scale(0.76) translateY(10px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @keyframes vbSplashUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes vbSplashPulse {
+      0% { opacity: 0.7; transform: scale(0.95); }
+      100% { opacity: 0; transform: scale(1.26); }
+    }
+    @keyframes vbSplashSlide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(220%); }
+    }
+  </style>
+  <link rel="stylesheet" href="/static/css/app.css?v=3.0" />
+  <script defer src="/static/vendor/hls.min.js"></script>
+  <script defer src="/static/js/app.js?v=3.0"></script>
+</head>
+<body>
+  <!-- Opening Splash Animation -->
+  <div id="app-splash" class="app-splash">
+    <div class="splash-logo-wrap">
+      <div class="splash-ring"></div>
+      <div class="splash-icon">
+        <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.1">
+          <rect x="3" y="4" width="18" height="16" rx="4"></rect>
+          <polygon points="10,8.5 16.5,12 10,15.5" fill="currentColor" stroke="none"></polygon>
+        </svg>
+      </div>
+    </div>
+    <div class="splash-title">VideoBox · 视频收纳箱</div>
+    <div class="splash-sub">全格式 · 极速加载 · 短视频刷片</div>
+    <div class="splash-bar-track"><div class="splash-bar-fill"></div></div>
+  </div>
+  <div id="app" class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2">
+            <rect x="3" y="4" width="18" height="16" rx="4"></rect>
+            <polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"></polygon>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">视频收纳箱</div>
+          <div class="brand-sub">全格式 · 短视频刷片</div>
+        </div>
+        <button id="btn-open-changelog" class="icon-mini-btn brand-log-btn" title="查看更新日志">📜</button>
+      </div>
+
+      <div class="sidebar-global-search">
+        <div class="search-box search-box-full">
+          <span class="search-icon">🔍</span>
+          <input id="sidebar-global-search" type="text" placeholder="全局搜索视频 (回车)..." />
+          <button id="sidebar-global-search-clear" class="search-clear hidden">✕</button>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button id="nav-overview" class="nav-item active" data-view="overview">
+          <span class="nav-icon">🏠</span>
+          <span class="nav-label">全部收纳箱</span>
+          <span id="total-boxes-badge" class="nav-badge">0</span>
+        </button>
+        <div class="nav-random-row">
+          <button id="nav-random-feed" class="nav-item nav-random-btn" title="随机刷已选收纳箱内的视频（右键管理收纳箱）">
+            <span class="nav-icon">🎲</span>
+            <span class="nav-label">随机刷</span>
+            <span id="random-pool-badge" class="nav-badge">0</span>
+          </button>
+          <button id="btn-manage-random-pool" class="icon-mini-btn nav-random-gear" title="管理参与随机刷的收纳箱">⚙</button>
+        </div>
+        <button id="nav-global-search" class="nav-item" data-view="global-search">
+          <span class="nav-icon">🔎</span>
+          <span class="nav-label">全局搜索</span>
+          <span id="global-search-badge" class="nav-badge hidden">0</span>
+        </button>
+        <button id="nav-favorites" class="nav-item" data-view="favorites">
+          <span class="nav-icon">⭐</span>
+          <span class="nav-label">我的收藏夹</span>
+          <span id="favorites-badge" class="nav-badge">0</span>
+        </button>
+
+        <div id="nav-boxes-header" class="nav-section-header" title="右键可选择普通刷新或深度刷新（自动发现新视频文件夹）">
+          <span>我的收纳箱</span>
+          <button id="btn-refresh-all" class="icon-mini-btn" title="左键刷新所有收纳箱 · 右键可选择深度刷新（自动发现新文件夹）">↻</button>
+        </div>
+        <div id="sidebar-box-list" class="sidebar-box-list"></div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <label class="cover-mode-switch" title="开启后优先使用视频封面图展示（记住状态）">
+          <span class="cover-mode-label">🖼 封面模式</span>
+          <input id="toggle-cover-mode" type="checkbox" />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+        <button id="btn-add-box" class="btn btn-primary btn-block">
+          <span>＋</span> 添加收纳箱
+        </button>
+        <button id="btn-batch-add" class="btn btn-secondary btn-block">
+          <span>📦</span> 批量添加收纳箱
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- Overview View: All Storage Boxes -->
+      <section id="view-overview" class="view active">
+        <header class="top-bar">
+          <div>
+            <h1 class="page-title">全部视频收纳箱</h1>
+            <p class="page-subtitle">添加本地文件夹后将永久保存，点击任意收纳箱即可浏览或进入短视频播放模式</p>
+          </div>
+          <div class="top-actions">
+            <div class="search-box">
+              <span class="search-icon">🔍</span>
+              <input id="overview-global-search" type="text" placeholder="全局搜索所有视频..." />
+            </div>
+            <button class="btn btn-secondary icon-toggle-btn hover-sound-btn" title="悬停预览声音：关闭（默认无声，点击开启）">🔇</button>
+            <button id="btn-cover-mode-overview" class="btn btn-secondary cover-mode-btn" title="切换封面展示模式">🖼 封面模式: 关</button>
+            <button id="btn-overview-add" class="btn btn-primary">＋ 添加文件夹</button>
+            <button id="btn-overview-batch" class="btn btn-secondary">📦 批量导入子文件夹</button>
+          </div>
+        </header>
+
+        <div id="overview-empty" class="empty-state hidden">
+          <div class="empty-icon">🎬</div>
+          <h2>还没有视频收纳箱</h2>
+          <p>支持 MP4、MKV、AVI、FLV、WMV、MOV、RMVB、TS 等任意视频格式。<br/>选择一个视频文件夹，或批量导入包含多个视频子文件夹的父目录。</p>
+          <div class="empty-actions">
+            <button id="btn-empty-add" class="btn btn-primary">＋ 选择单个文件夹</button>
+            <button id="btn-empty-batch" class="btn btn-secondary">📦 批量添加子文件夹</button>
+          </div>
+        </div>
+
+        <div id="overview-grid" class="box-cards-grid"></div>
+      </section>
+
+      <!-- Global Search View -->
+      <section id="view-global-search" class="view">
+        <header class="top-bar box-header">
+          <div class="box-header-left">
+            <button id="btn-search-back" class="btn-ghost-icon" title="返回全部收纳箱">←</button>
+            <div>
+              <div class="box-title-row">
+                <h1 class="page-title">全局视频搜索</h1>
+                <span id="global-search-stats" class="stats-pill">请输入关键词搜索</span>
+              </div>
+              <div class="box-path-text">跨所有已保存的视频收纳箱搜索视频</div>
+            </div>
+          </div>
+
+          <div class="box-toolbar">
+            <div class="search-box search-box-lg">
+              <span class="search-icon">🔍</span>
+              <input id="global-search-input" type="text" placeholder="输入关键词搜索全库视频（支持空格多关键词）..." />
+              <button id="global-search-clear" class="search-clear hidden">✕</button>
+            </div>
+            <div class="sort-group" id="global-sort-group">
+              <button class="sort-pill" data-sort="random" title="随机打乱">🎲 随机</button>
+              <button class="sort-pill active" data-sort="name" title="按名称排序">名称 <span class="dir">↑</span></button>
+              <button class="sort-pill" data-sort="time" title="按修改时间排序">时间 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="size" title="按文件大小排序">大小 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="duration" title="按视频时长排序">时长 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="likes" title="按点赞量排序">点赞 <span class="dir"></span></button>
+            </div>
+            <button class="btn btn-secondary icon-toggle-btn hover-sound-btn" title="悬停预览声音：关闭（默认无声，点击开启）">🔇</button>
+            <button id="btn-cover-mode-search" class="btn btn-secondary cover-mode-btn">🖼 封面模式: 关</button>
+            <button id="btn-global-play-all" class="btn btn-primary">▶ 刷搜索结果</button>
+          </div>
+        </header>
+
+        <div id="global-search-box-filters" class="search-filter-bar hidden"></div>
+
+        <div id="global-search-empty" class="empty-state">
+          <div class="empty-icon">🔎</div>
+          <h2 id="global-empty-title">输入关键词开始全局搜索</h2>
+          <p id="global-empty-desc">支持按文件名、子目录或收纳箱名称进行搜索，结果可直接进入短视频连播。</p>
+        </div>
+
+        <div id="global-video-grid" class="video-grid"></div>
+      </section>
+
+      <!-- Favorites View (我的收藏夹) -->
+      <section id="view-favorites" class="view">
+        <header class="top-bar box-header">
+          <div class="box-header-left">
+            <button id="btn-favorites-back" class="btn-ghost-icon" title="返回全部收纳箱">←</button>
+            <div>
+              <div class="box-title-row">
+                <h1 class="page-title">⭐ 我的收藏夹</h1>
+                <span id="favorites-stats" class="stats-pill">0 个视频</span>
+              </div>
+              <div class="box-path-text">已收藏的视频将永久保留在此处（每个视频仅可收藏一次）</div>
+            </div>
+          </div>
+
+          <div class="box-toolbar">
+            <div class="search-box">
+              <span class="search-icon">🔍</span>
+              <input id="favorites-search-input" type="text" placeholder="搜索收藏视频..." />
+              <button id="favorites-search-clear" class="search-clear hidden">✕</button>
+            </div>
+            <div class="sort-group" id="favorites-sort-group">
+              <button class="sort-pill" data-sort="random" title="随机打乱">🎲 随机</button>
+              <button class="sort-pill active" data-sort="name" title="按名称排序">名称 <span class="dir">↑</span></button>
+              <button class="sort-pill" data-sort="time" title="按修改时间排序">时间 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="size" title="按文件大小排序">大小 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="duration" title="按视频时长排序">时长 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="likes" title="按点赞量排序">点赞 <span class="dir"></span></button>
+            </div>
+            <button class="btn btn-secondary icon-toggle-btn hover-sound-btn" title="悬停预览声音：关闭（默认无声，点击开启）">🔇</button>
+            <button id="btn-cover-mode-fav" class="btn btn-secondary cover-mode-btn">🖼 封面模式: 关</button>
+            <button id="btn-favorites-play-all" class="btn btn-primary">▶ 刷收藏视频</button>
+          </div>
+        </header>
+
+        <div id="favorites-empty" class="empty-state hidden">
+          <div class="empty-icon">⭐</div>
+          <h2>收藏夹还是空的</h2>
+          <p>在视频卡片右键或播放界面点击「⭐ 收藏」按钮，喜欢的视频就会加入收藏夹。</p>
+        </div>
+
+        <div id="favorites-video-grid" class="video-grid"></div>
+      </section>
+
+      <!-- Box Detail Grid View (Image 1 Layout) -->
+      <section id="view-box-grid" class="view">
+        <header class="top-bar box-header">
+          <div class="box-header-left">
+            <button id="btn-back-overview" class="btn-ghost-icon" title="返回全部收纳箱">←</button>
+            <div>
+              <div class="box-title-row">
+                <h1 id="box-grid-title" class="page-title">收纳箱</h1>
+                <span id="box-grid-stats" class="stats-pill">0 个视频</span>
+              </div>
+              <div id="box-grid-path" class="box-path-text"></div>
+            </div>
+          </div>
+
+          <div class="box-toolbar">
+            <div class="search-box">
+              <span class="search-icon">🔍</span>
+              <input id="grid-search-input" type="text" placeholder="搜索当前收纳箱..." />
+              <button id="grid-search-clear" class="search-clear hidden">✕</button>
+            </div>
+
+            <div class="sort-group" id="grid-sort-group">
+              <button class="sort-pill" data-sort="random" title="随机打乱">🎲 随机</button>
+              <button class="sort-pill active" data-sort="name" title="按名称排序">名称 <span class="dir">↑</span></button>
+              <button class="sort-pill" data-sort="time" title="按修改时间排序">时间 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="size" title="按文件大小排序">大小 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="duration" title="按视频时长排序">时长 <span class="dir"></span></button>
+              <button class="sort-pill" data-sort="likes" title="按点赞量排序">点赞 <span class="dir"></span></button>
+            </div>
+
+            <button class="btn btn-secondary icon-toggle-btn hover-sound-btn" title="悬停预览声音：关闭（默认无声，点击开启）">🔇</button>
+            <button id="btn-cover-mode-grid" class="btn btn-secondary cover-mode-btn" title="切换封面展示模式">🖼 封面模式: 关</button>
+            <button id="btn-grid-play-all" class="btn btn-primary">▶ 刷视频</button>
+            <button id="btn-grid-refresh" class="btn btn-secondary" title="重新扫描文件夹">↻ 刷新</button>
+          </div>
+        </header>
+
+        <div id="box-grid-empty" class="empty-state hidden">
+          <div class="empty-icon">📭</div>
+          <h2>该收纳箱内没有检测到视频文件</h2>
+          <p id="box-grid-empty-desc">请检查文件夹路径是否存在，或点击右上角刷新。</p>
+        </div>
+
+        <div id="video-grid" class="video-grid"></div>
+      </section>
+    </main>
+
+    <!-- Immersive Short-Video Player Overlay (Image 2 & Image 3) -->
+    <div id="player-overlay" class="player-overlay hidden">
+      <div class="player-layout" id="player-layout">
+        <!-- Left Main Video Viewport -->
+        <div class="player-stage" id="player-stage">
+          <!-- Top Bar inside Player -->
+          <div class="player-top-bar">
+            <button id="btn-player-exit" class="player-pill-btn">
+              <span>←</span> 返回列表
+            </button>
+            <div class="player-top-center">
+              <span id="player-queue-badge" class="player-status-pill">1 / 1</span>
+              <span id="player-transcode-badge" class="player-status-pill accent hidden">万能转码播放</span>
+            </div>
+            <button id="btn-player-top-drawer" class="player-pill-btn">
+              <span>📦</span> 收纳箱
+            </button>
+          </div>
+
+          <!-- Video Element Container -->
+          <div class="video-container" id="video-container">
+            <video id="main-video" playsinline preload="auto"></video>
+            <div id="player-loading" class="player-loading hidden">
+              <div class="spinner"></div>
+              <div id="player-loading-text">正在加载视频...</div>
+            </div>
+            <div id="player-center-flash" class="center-flash hidden">▶</div>
+            <div id="player-boost-badge" class="player-boost-badge hidden">⚡ 2x 倍速快进中</div>
+          </div>
+
+          <!-- Bottom-Left Video Info Overlay (Image 2) -->
+          <div class="player-info-overlay">
+            <div class="player-author-row">
+              <span id="player-box-tag" class="author-name">@收纳箱</span>
+              <span id="player-date-tag" class="author-date">· 今天</span>
+            </div>
+            <div class="player-title-row">
+              <div id="player-video-title" class="player-video-title">视频标题</div>
+              <button id="btn-player-rename" class="player-rename-btn" title="重命名视频">✏️</button>
+            </div>
+            <div id="player-meta-tags" class="player-meta-tags"></div>
+          </div>
+
+          <!-- Right-Side Vertical Floating Action Stack (Image 2) -->
+          <div class="player-side-actions">
+            <button id="btn-side-like" class="side-action-btn side-like-btn" title="左键点赞 (+1) · 右键取消点赞 (-1)">
+              <div class="side-icon-circle">🤍</div>
+              <span id="side-like-count">0</span>
+            </button>
+            <button id="btn-side-comment" class="side-action-btn" title="评论区 (C)">
+              <div class="side-icon-circle">💬</div>
+              <span id="side-comment-count">0</span>
+            </button>
+            <button id="btn-side-fav" class="side-action-btn side-fav-btn" title="收藏到收藏夹">
+              <div class="side-icon-circle">☆</div>
+              <span id="side-fav-label">收藏</span>
+            </button>
+            <button id="btn-side-prev" class="side-action-btn" title="上一个视频 (↑)">
+              <div class="side-icon-circle">▲</div>
+              <span>上一个</span>
+            </button>
+            <button id="btn-side-next" class="side-action-btn" title="下一个视频 (↓)">
+              <div class="side-icon-circle">▼</div>
+              <span>下一个</span>
+            </button>
+            <button id="btn-side-drawer" class="side-action-btn" title="打开/收起右侧收纳箱 (B)">
+              <div class="side-icon-circle">📦</div>
+              <span>收纳箱</span>
+            </button>
+            <button id="btn-side-sort" class="side-action-btn" title="切换播放顺序">
+              <div class="side-icon-circle">🔀</div>
+              <span id="side-sort-label">名称序</span>
+            </button>
+            <button id="btn-side-speed" class="side-action-btn" title="播放倍速">
+              <div class="side-icon-circle speed-circle" id="side-speed-badge">1x</div>
+              <span>倍速</span>
+            </button>
+            <button id="btn-side-rotate" class="side-action-btn" title="旋转画面方向 (R，单视频记忆)">
+              <div class="side-icon-circle speed-circle" id="side-rotate-badge">0°</div>
+              <span>旋转</span>
+            </button>
+            <button id="btn-side-fit" class="side-action-btn" title="自适应与画面尺寸调整">
+              <div class="side-icon-circle">📐</div>
+              <span id="side-fit-label">自适应</span>
+            </button>
+            <button id="btn-side-reveal" class="side-action-btn" title="在文件夹中定位">
+              <div class="side-icon-circle">📂</div>
+              <span>定位</span>
+            </button>
+          </div>
+
+          <!-- Quick Popover Menus inside Player -->
+          <div id="popover-speed" class="player-popover hidden">
+            <div class="popover-title">播放倍速</div>
+            <div id="speed-options-list" class="speed-options-list"></div>
+            <div class="popover-subtitle">长按右方向键 → 快进倍速</div>
+            <div class="hold-speed-row">
+              <button class="hold-speed-btn" data-hold-speed="2">⚡ 2x 倍速</button>
+              <button class="hold-speed-btn" data-hold-speed="3">🚀 3x 倍速</button>
+            </div>
+          </div>
+
+          <div id="popover-rotate" class="player-popover hidden">
+            <div class="popover-title">画面旋转 · 单视频记忆</div>
+            <div class="rotate-quick-row">
+              <button id="btn-rotate-ccw" class="rotate-step-btn" title="逆时针旋转 90°">⟲ 左转90°</button>
+              <button id="btn-rotate-cw" class="rotate-step-btn" title="顺时针旋转 90°">⟳ 右转90°</button>
+            </div>
+            <div class="rotate-grid">
+              <button class="rotate-opt-btn" data-rot="0">0° 正常</button>
+              <button class="rotate-opt-btn" data-rot="90">90° 顺时针</button>
+              <button class="rotate-opt-btn" data-rot="180">180° 倒置</button>
+              <button class="rotate-opt-btn" data-rot="270">270° 逆时针</button>
+            </div>
+          </div>
+
+          <div id="popover-fit" class="player-popover popover-wide hidden">
+            <div class="popover-title">自适应、缩放与拉伸压缩调整</div>
+            <div class="fit-mode-grid">
+              <button class="fit-opt-btn" data-fit="contain">🪟 智能自适应</button>
+              <button class="fit-opt-btn" data-fit="cover">⛶ 铺满窗口</button>
+              <button class="fit-opt-btn" data-fit="fill">↔ 拉伸铺满</button>
+              <button class="fit-opt-btn" data-fit="original">🎞 原始尺寸</button>
+            </div>
+            <div class="scale-control-box">
+              <div class="scale-header">
+                <span>画面缩放</span>
+                <span id="scale-value-label">100%</span>
+              </div>
+              <input id="video-scale-slider" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+              <div class="scale-presets">
+                <button class="scale-preset-btn" data-scale="0.75">75%</button>
+                <button class="scale-preset-btn" data-scale="1.0">100%</button>
+                <button class="scale-preset-btn" data-scale="1.25">125%</button>
+                <button class="scale-preset-btn" data-scale="1.5">150%</button>
+                <button id="btn-reset-viewport" class="scale-preset-btn">重置</button>
+              </div>
+            </div>
+            <div class="stretch-control-box">
+              <div class="scale-header">
+                <span>↔ 宽度比例（横向压缩/拉伸）</span>
+                <span id="stretch-x-label">100%</span>
+              </div>
+              <input id="video-stretch-x" type="range" min="0.4" max="2.5" step="0.05" value="1.0" />
+              <div class="scale-header" style="margin-top: 7px;">
+                <span>↕ 高度比例（纵向压缩/拉伸）</span>
+                <span id="stretch-y-label">100%</span>
+              </div>
+              <input id="video-stretch-y" type="range" min="0.4" max="2.5" step="0.05" value="1.0" />
+              <div class="stretch-presets">
+                <button class="stretch-preset-btn" data-aspect="reset">原比例</button>
+                <button class="stretch-preset-btn" data-aspect="1.7778">16:9</button>
+                <button class="stretch-preset-btn" data-aspect="1.3333">4:3</button>
+                <button class="stretch-preset-btn" data-aspect="0.5625">9:16</button>
+                <button class="stretch-preset-btn" data-aspect="2.3333">21:9</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="popover-sort" class="player-popover hidden">
+            <div class="popover-title">播放顺序</div>
+            <div class="sort-popover-list">
+              <button class="sort-opt-btn" data-sort="random" data-order="asc">🎲 随机播放</button>
+              <button class="sort-opt-btn" data-sort="name" data-order="asc">🔤 按名称正序</button>
+              <button class="sort-opt-btn" data-sort="name" data-order="desc">🔤 按名称逆序</button>
+              <button class="sort-opt-btn" data-sort="time" data-order="desc">🕒 按时间逆序 (最新)</button>
+              <button class="sort-opt-btn" data-sort="time" data-order="asc">🕒 按时间正序 (最早)</button>
+              <button class="sort-opt-btn" data-sort="size" data-order="desc">💾 按大小逆序 (最大)</button>
+              <button class="sort-opt-btn" data-sort="size" data-order="asc">💾 按大小正序 (最小)</button>
+              <button class="sort-opt-btn" data-sort="duration" data-order="desc">⏱ 按时长逆序 (最长)</button>
+              <button class="sort-opt-btn" data-sort="duration" data-order="asc">⏱ 按时长正序 (最短)</button>
+              <button class="sort-opt-btn" data-sort="likes" data-order="desc">❤️ 按点赞量逆序 (最多)</button>
+              <button class="sort-opt-btn" data-sort="likes" data-order="asc">❤️ 按点赞量正序 (最少)</button>
+            </div>
+            <button id="btn-reshuffle" class="btn-reshuffle hidden">🎲 重新随机洗牌</button>
+          </div>
+
+          <!-- Bottom Control Bar (Image 3) -->
+          <div class="player-bottom-bar" id="player-bottom-bar">
+            <div class="progress-wrapper" id="progress-wrapper">
+              <div class="progress-track">
+                <div class="progress-buffered" id="progress-buffered"></div>
+                <div class="progress-filled" id="progress-filled"></div>
+                <div class="progress-thumb" id="progress-thumb"></div>
+              </div>
+              <div class="progress-tooltip hidden" id="progress-tooltip">00:00</div>
+            </div>
+
+            <div class="controls-row">
+              <div class="controls-left">
+                <button id="btn-play-pause" class="ctrl-btn" title="播放/暂停 (空格)">▶</button>
+                <button id="btn-ctrl-next" class="ctrl-btn" title="下一个 (↓)">⏭</button>
+                <div class="time-display">
+                  <span id="time-current">00:00</span> / <span id="time-total">00:00</span>
+                </div>
+                <span id="ctrl-video-format" class="format-tag"></span>
+              </div>
+
+              <div class="controls-right">
+                <button id="btn-ctrl-mode" class="ctrl-pill" title="切换连播模式">🔁 顺序连播</button>
+                <button id="btn-ctrl-sort" class="ctrl-pill" title="切换排序/随机">🔤 名称正序</button>
+                <button id="btn-ctrl-speed" class="ctrl-pill" title="倍速">1x 倍速</button>
+                <button id="btn-ctrl-rotate" class="ctrl-pill" title="画面旋转 (R)">🔄 0°</button>
+                <button id="btn-ctrl-fit" class="ctrl-pill" title="自适应与尺寸调整">📐 自适应</button>
+
+                <div class="volume-control">
+                  <button id="btn-mute" class="ctrl-btn" title="静音 (M)">🔊</button>
+                  <input id="volume-slider" type="range" min="0" max="1" step="0.02" value="0.9" />
+                </div>
+
+                <button id="btn-mini-window" class="ctrl-pill" title="小窗播放（在新窗口等大小打开，支持同时播放多个视频）">🪟 小窗播放</button>
+                <button id="btn-fullscreen" class="ctrl-btn" title="全屏 (F)">⛶</button>
+                <button id="btn-ctrl-drawer" class="ctrl-pill drawer-toggle-pill" title="收纳箱列表 (B)">📦 收纳箱</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right-Side Drawer (Storage Boxes & Comments) -->
+        <aside id="player-drawer" class="player-drawer hidden">
+          <div class="drawer-mode-bar">
+            <button id="tab-drawer-boxes" class="drawer-mode-tab active">📦 收纳箱</button>
+            <button id="tab-drawer-comments" class="drawer-mode-tab">💬 评论 <span id="drawer-comment-badge">0</span></button>
+            <button id="btn-drawer-close" class="drawer-mini-btn drawer-close-x" title="收起右侧面板">✕</button>
+          </div>
+
+          <div id="drawer-boxes-pane" class="drawer-pane">
+            <div class="drawer-header">
+              <div class="drawer-tabs-wrap">
+                <button id="drawer-tabs-left" class="drawer-scroll-btn" title="向左滚动">‹</button>
+                <div id="drawer-box-tabs" class="drawer-box-tabs"></div>
+                <button id="drawer-tabs-right" class="drawer-scroll-btn" title="向右滚动">›</button>
+              </div>
+              <div class="drawer-subbar">
+                <span id="drawer-box-meta">0 个视频</span>
+                <div class="drawer-subbar-actions">
+                  <button id="btn-drawer-locate" class="drawer-mini-btn" title="定位正在播放的视频">🎯 定位当前</button>
+                </div>
+              </div>
+            </div>
+            <div id="drawer-video-grid" class="drawer-video-grid"></div>
+          </div>
+
+          <div id="drawer-comments-pane" class="drawer-pane hidden">
+            <div class="comments-profile-bar">
+              <button id="btn-comment-avatar" class="comment-avatar-btn" title="点击切换评论头像">😎</button>
+              <input id="input-comment-author" class="comment-author-input" type="text" maxlength="20" placeholder="你的昵称" title="评论显示的姓名" />
+              <span class="comment-profile-tip">评论身份</span>
+            </div>
+            <div id="comments-list" class="comments-list"></div>
+            <div class="comment-composer">
+              <input id="input-comment-content" type="text" placeholder="写下你的评论（回车发送）..." />
+              <button id="btn-send-comment" class="btn btn-primary btn-sm">发送</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Modal: Add Single Storage Box -->
+    <div id="modal-add-box" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>添加视频收纳箱</h3>
+          <button class="modal-close" data-close="modal-add-box">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="field-label">文件夹路径</label>
+          <div class="input-row">
+            <input id="input-add-path" type="text" placeholder="点击右侧“浏览文件夹”或粘贴本地路径..." />
+            <button id="btn-browse-single" class="btn btn-secondary">浏览文件夹</button>
+          </div>
+          <label class="field-label">收纳箱名称（可选，默认使用文件夹名）</label>
+          <input id="input-add-name" type="text" placeholder="留空则自动使用文件夹名称" />
+          <label class="checkbox-row">
+            <input id="input-add-recursive" type="checkbox" checked />
+            <span>包含子文件夹内的视频</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" data-close="modal-add-box">取消</button>
+          <button id="btn-confirm-add-box" class="btn btn-primary">确认添加</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Batch Add Storage Boxes -->
+    <div id="modal-batch-add" class="modal-backdrop hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>批量添加视频收纳箱</h3>
+          <button class="modal-close" data-close="modal-batch-add">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-hint">选择一个父文件夹，系统会自动扫描其中的所有子文件夹，并将每个子文件夹作为一个独立的视频收纳箱。</p>
+          <label class="field-label">父文件夹路径</label>
+          <div class="input-row">
+            <input id="input-batch-path" type="text" placeholder="选择包含多个视频子文件夹的目录..." />
+            <button id="btn-browse-batch" class="btn btn-secondary">选择父文件夹</button>
+            <button id="btn-scan-batch" class="btn btn-primary">扫描子文件夹</button>
+          </div>
+
+          <div id="batch-preview-section" class="batch-preview hidden">
+            <div class="batch-toolbar">
+              <span id="batch-summary-text">共发现 0 个子文件夹</span>
+              <div class="batch-select-btns">
+                <button id="btn-batch-select-nonempty" class="drawer-mini-btn">仅选含视频</button>
+                <button id="btn-batch-select-all" class="drawer-mini-btn">全选</button>
+                <button id="btn-batch-select-none" class="drawer-mini-btn">全不选</button>
+              </div>
+            </div>
+            <div id="batch-list" class="batch-list"></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" data-close="modal-batch-add">取消</button>
+          <button id="btn-confirm-batch-add" class="btn btn-primary" disabled>批量导入收纳箱</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Rename Storage Box -->
+    <div id="modal-rename-box" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>重命名收纳箱</h3>
+          <button class="modal-close" data-close="modal-rename-box">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="field-label">收纳箱名称</label>
+          <input id="input-rename-box" type="text" />
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" data-close="modal-rename-box">取消</button>
+          <button id="btn-confirm-rename" class="btn btn-primary">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Rename Video -->
+    <div id="modal-rename-video" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>重命名视频</h3>
+          <button class="modal-close" data-close="modal-rename-video">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="rename-video-origin" class="rename-origin-hint">原文件名: -</div>
+          <label class="field-label">新视频名称（不含扩展名）</label>
+          <input id="input-rename-video" type="text" placeholder="输入新的视频名称..." />
+          <label class="field-label" style="margin-top:6px;">命名生效方式</label>
+          <div class="rename-mode-group">
+            <label class="rename-mode-card">
+              <input type="radio" name="video-rename-mode" value="disk" checked />
+              <div class="rename-mode-content">
+                <div class="rename-mode-title">💾 覆盖原视频名称</div>
+                <div class="rename-mode-desc">直接重命名硬盘上的原视频文件（自动保留原扩展名）</div>
+              </div>
+            </label>
+            <label class="rename-mode-card">
+              <input type="radio" name="video-rename-mode" value="app" />
+              <div class="rename-mode-content">
+                <div class="rename-mode-title">🧠 仅记忆在 App 中</div>
+                <div class="rename-mode-desc">不修改本地硬盘原文件，仅在本应用内展示和搜索</div>
+              </div>
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-restore-video-name" class="btn btn-secondary hidden" style="margin-right:auto;">恢复原名</button>
+          <button class="btn btn-secondary" data-close="modal-rename-video">取消</button>
+          <button id="btn-confirm-rename-video" class="btn btn-primary">确定保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Context Menu for Videos -->
+    <div id="video-context-menu" class="context-menu hidden">
+      <button class="ctx-item" data-vaction="play">▶ 立即播放</button>
+      <button class="ctx-item" data-vaction="mini">🪟 小窗播放（新窗口）</button>
+      <button class="ctx-item" data-vaction="like">❤️ 点赞 (+1)</button>
+      <button class="ctx-item" data-vaction="unlike">🤍 取消点赞 (-1)</button>
+      <button class="ctx-item" data-vaction="favorite">⭐ 收藏到收藏夹</button>
+      <div class="ctx-divider"></div>
+      <button class="ctx-item" data-vaction="rename">✏️ 重命名视频</button>
+      <button class="ctx-item" data-vaction="reveal">📂 在文件夹中定位</button>
+    </div>
+
+    <!-- Modal: Changelog -->
+    <div id="modal-changelog" class="modal-backdrop hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>📜 更新日志</h3>
+          <button class="modal-close" data-close="modal-changelog">✕</button>
+        </div>
+        <div class="modal-body">
+          <pre id="changelog-content" class="changelog-pre">加载中...</pre>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary" data-close="modal-changelog">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Manage Random Feed Boxes -->
+    <div id="modal-random-boxes" class="modal-backdrop hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>🎲 管理随机刷收纳箱</h3>
+          <button class="modal-close" data-close="modal-random-boxes">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-hint">勾选的收纳箱将参与「随机刷」模式（新增收纳箱默认自动加入，也可在左侧收纳箱右键快速加入/移出）。</p>
+          <div class="batch-toolbar" style="border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);">
+            <span id="random-pool-summary">已选 0 / 0 个收纳箱</span>
+            <div class="batch-select-btns">
+              <button id="btn-random-select-all" class="drawer-mini-btn">全部加入</button>
+              <button id="btn-random-select-none" class="drawer-mini-btn">全部移出</button>
+            </div>
+          </div>
+          <div id="random-pool-list" class="batch-list" style="max-height:340px;"></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" data-close="modal-random-boxes">取消</button>
+          <button id="btn-confirm-random-pool" class="btn btn-primary">保存设置</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Context Menu for Sidebar & Overview Storage Boxes -->
+    <div id="box-context-menu" class="context-menu hidden">
+      <button class="ctx-item" data-action="view">🎬 查看视频</button>
+      <button class="ctx-item" data-action="play">▶ 直接刷视频</button>
+      <button class="ctx-item" data-action="pin">📌 置顶收纳箱</button>
+      <button class="ctx-item" data-action="random-toggle">🎲 移出随机刷</button>
+      <div class="ctx-divider"></div>
+      <button class="ctx-item" data-action="move-up">⬆ 上移一位</button>
+      <button class="ctx-item" data-action="move-down">⬇ 下移一位</button>
+      <button class="ctx-item" data-action="rename">✏️ 重命名</button>
+      <button class="ctx-item" data-action="reveal">📂 打开目录</button>
+      <div class="ctx-divider"></div>
+      <button class="ctx-item danger" data-action="delete">🗑 删除收纳箱</button>
+    </div>
+
+    <!-- Context Menu for Sidebar Refresh (Normal / Deep Refresh) -->
+    <div id="refresh-context-menu" class="context-menu hidden">
+      <button class="ctx-item" data-raction="normal">↻ 普通刷新（重新扫描当前收纳箱）</button>
+      <button class="ctx-item" data-raction="deep">🔍 深度刷新（自动发现新增视频文件夹）</button>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toast-container" class="toast-container"></div>
+  </div>
+</body>
+</html>

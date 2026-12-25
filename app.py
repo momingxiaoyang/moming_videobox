@@ -1,0 +1,1130 @@
+import argparse
+import atexit
+from io import BytesIO
+import json
+import mimetypes
+import os
+import socket
+import subprocess
+import sys
+import threading
+import urllib.request
+import uuid
+import webbrowser
+from pathlib import Path
+from typing import Optional
+
+from flask import Flask, Response, jsonify, render_template, request, send_file
+
+from config import BASE_DIR, DATA_DIR, IS_MACOS, IS_WINDOWS, SPEED_OPTIONS
+from storage import LibraryStore, sort_videos
+
+_media_mod = None
+_media_lock = threading.Lock()
+
+
+def _media():
+    global _media_mod
+    if _media_mod is None:
+        with _media_lock:
+            if _media_mod is None:
+                import media as m
+                _media_mod = m
+    return _media_mod
+
+app = Flask(
+    __name__,
+    template_folder=str(BASE_DIR / "templates"),
+    static_folder=str(BASE_DIR / "static"),
+)
+app.config["JSON_AS_ASCII"] = False
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+
+
+@app.after_request
+def _disable_app_shell_cache(resp):
+    path = request.path or ""
+    if path == "/" or path.startswith("/static/js/") or path.startswith("/static/css/"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
+
+store = LibraryStore()
+_main_window = None
+_server_url = ""
+_mini_windows = {}
+_mini_windows_lock = threading.Lock()
+_mini_spawn_count = 0
+_open_lock = threading.Lock()
+_open_seq = 0
+_open_payload = None
+
+
+def _focus_main_window() -> None:
+    if _main_window is None:
+        return
+    try:
+        _main_window.restore()
+    except Exception:
+        pass
+    try:
+        _main_window.show()
+    except Exception:
+        pass
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            import webview.platforms.winforms as wf
+            form = wf.BrowserView.instances.get(_main_window.uid)
+            if form is not None:
+                from System import Action
+
+                def _bring_front():
+                    try:
+                        hwnd = int(form.Handle.ToInt64())
+                        user32 = ctypes.windll.user32
+                        if user32.IsIconic(hwnd):
+                            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        else:
+                            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                        if not form.Visible:
+                            form.Show()
+                        form.Activate()
+                        if user32.GetForegroundWindow() != hwnd:
+                            was_top = bool(form.TopMost)
+                            form.TopMost = True
+                            user32.SetForegroundWindow(hwnd)
+                            form.TopMost = was_top
+                            form.Activate()
+                    except Exception:
+                        pass
+
+                form.Invoke(Action(_bring_front))
+        except Exception:
+            pass
+
+
+def _queue_open_file(file_path: str) -> dict:
+    global _open_seq, _open_payload
+    queue = store.resolve_open_file_queue(file_path)
+    with _open_lock:
+        _open_seq += 1
+        payload = {"seq": _open_seq, **queue}
+        _open_payload = payload
+
+    if _main_window is not None:
+        def _notify():
+            _focus_main_window()
+            try:
+                _main_window.evaluate_js("window.__vbCheckPendingOpen && window.__vbCheckPendingOpen()")
+            except Exception:
+                pass
+
+        threading.Thread(target=_notify, daemon=True).start()
+    return payload
+
+
+_RUNNING_PORT_FILE = DATA_DIR / ".running_port"
+
+
+def _is_port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def _read_running_port() -> Optional[int]:
+    try:
+        if _RUNNING_PORT_FILE.is_file():
+            raw = _RUNNING_PORT_FILE.read_text(encoding="utf-8").strip()
+            p = int(raw)
+            if 1 <= p <= 65535:
+                return p
+    except Exception:
+        pass
+    return None
+
+
+def _write_running_port(port: int) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _RUNNING_PORT_FILE.write_text(str(port), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _cleanup_running_port(expected_port: int) -> None:
+    try:
+        if _read_running_port() == expected_port:
+            _RUNNING_PORT_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _try_forward_to_running_instance(port: int, file_path: str) -> bool:
+    candidates = []
+    recorded = _read_running_port()
+    for p in (recorded, port):
+        if p and p not in candidates:
+            candidates.append(p)
+
+    for cand in candidates:
+        # Fast <1ms check: if bind succeeds, nothing is listening (avoids 2s Windows TCP SYN stall)
+        if _is_port_free(cand):
+            continue
+        base = f"http://127.0.0.1:{cand}"
+        try:
+            with urllib.request.urlopen(f"{base}/api/ping", timeout=0.6) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+            if info.get("app") != "VideoBox":
+                continue
+            req = urllib.request.Request(
+                f"{base}/api/open-file",
+                data=json.dumps({"path": file_path}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.5) as resp2:
+                res = json.loads(resp2.read().decode("utf-8"))
+            if res.get("ok"):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _pick_folder_dialog() -> Optional[str]:
+    global _main_window
+    if _main_window is not None:
+        try:
+            import webview
+            dialog_type = getattr(getattr(webview, "FileDialog", None), "FOLDER", getattr(webview, "FOLDER_DIALOG", 20))
+            result = _main_window.create_file_dialog(dialog_type)
+            if result and len(result) > 0:
+                return str(result[0])
+            return None
+        except Exception:
+            pass
+
+    if IS_MACOS:
+        try:
+            proc = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    'POSIX path of (choose folder with prompt "选择视频文件夹")',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            selected = (proc.stdout or "").strip()
+            return selected or None
+        except Exception:
+            pass
+
+    # Fallback using tkinter in a dedicated STA-friendly call
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        selected = filedialog.askdirectory(title="选择视频文件夹")
+        root.destroy()
+        return selected or None
+    except Exception:
+        return None
+
+
+def _reveal_in_file_manager(target: str, is_dir: bool = False) -> None:
+    if IS_WINDOWS:
+        norm = os.path.normpath(target)
+        if is_dir:
+            subprocess.Popen(["explorer", norm])
+        else:
+            subprocess.Popen(["explorer", "/select,", norm])
+    elif IS_MACOS:
+        if is_dir:
+            subprocess.Popen(["open", target])
+        else:
+            subprocess.Popen(["open", "-R", target])
+    else:
+        subprocess.Popen(["xdg-open", target if is_dir else os.path.dirname(target)])
+
+
+def _guess_video_mime(file_path: str) -> str:
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in (".mp4", ".m4v", ".mov"):
+        return "video/mp4"
+    if ext == ".webm":
+        return "video/webm"
+    if ext == ".ogv":
+        return "video/ogg"
+    guessed, _ = mimetypes.guess_type(file_path)
+    return guessed or "application/octet-stream"
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/state")
+def api_state():
+    refresh = request.args.get("refresh", "0") == "1"
+    if refresh:
+        _media().invalidate_thumbnails(None)
+    boxes = store.list_boxes()
+    summaries = []
+    for box in boxes:
+        summaries.append(store.get_box_summary(box["id"], refresh=refresh))
+    social = store.get_social_snapshot()
+    return jsonify({
+        "boxes": summaries,
+        "preferences": store.get_preferences(),
+        "video_rotations": store.get_all_video_rotations(),
+        "video_stretches": store.get_all_video_stretches(),
+        "favorites_count": len(social["favorites"]),
+        "user_profile": social["user_profile"],
+        "speed_options": SPEED_OPTIONS,
+    })
+
+
+@app.route("/api/dialog/pick-folder", methods=["POST"])
+def api_pick_folder():
+    selected = _pick_folder_dialog()
+    if not selected:
+        return jsonify({"cancelled": True, "path": None})
+    return jsonify({"cancelled": False, "path": selected})
+
+
+@app.route("/api/boxes", methods=["POST"])
+def api_add_box():
+    data = request.get_json(silent=True) or {}
+    folder_path = (data.get("path") or "").strip()
+    name = data.get("name")
+    include_subfolders = bool(data.get("include_subfolders", True))
+    if not folder_path:
+        return jsonify({"error": "请提供文件夹路径"}), 400
+    try:
+        box = store.add_box(folder_path, name=name, include_subfolders=include_subfolders)
+        scan = store.scan_box_videos(box["id"], probe_missing=False)
+        vids = sort_videos(scan["videos"], "name", "asc")
+        return jsonify({
+            "box": {
+                **box,
+                "exists": scan["exists"],
+                "video_count": scan["video_count"],
+                "total_size": scan["total_size"],
+                "preview_thumbs": [v["thumb_url"] for v in vids[:4]],
+            }
+        })
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/boxes/batch-preview", methods=["POST"])
+def api_batch_preview():
+    data = request.get_json(silent=True) or {}
+    parent_path = (data.get("path") or "").strip()
+    if not parent_path:
+        return jsonify({"error": "请提供父文件夹路径"}), 400
+    try:
+        subfolders = store.preview_batch_folders(parent_path)
+        return jsonify({"parent_path": parent_path, "subfolders": subfolders})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/boxes/batch", methods=["POST"])
+def api_batch_add():
+    data = request.get_json(silent=True) or {}
+    folders = data.get("folders") or []
+    include_subfolders = bool(data.get("include_subfolders", True))
+    if not isinstance(folders, list) or not folders:
+        return jsonify({"error": "没有选择任何子文件夹"}), 400
+    added = store.add_boxes_batch(folders, include_subfolders=include_subfolders)
+    return jsonify({"added": added, "count": len(added)})
+
+
+@app.route("/api/boxes/deep-refresh", methods=["POST"])
+def api_deep_refresh():
+    data = request.get_json(silent=True) or {}
+    min_videos = max(1, int(data.get("min_videos", 1)))
+    _media().invalidate_thumbnails(None)
+    result = store.deep_refresh_boxes(min_videos=min_videos)
+    return jsonify(result)
+
+
+@app.route("/api/boxes/<box_id>", methods=["PATCH"])
+def api_rename_box(box_id: str):
+    data = request.get_json(silent=True) or {}
+    new_name = (data.get("name") or "").strip()
+    try:
+        updated = store.rename_box(box_id, new_name)
+        if not updated:
+            return jsonify({"error": "收纳箱不存在"}), 404
+        return jsonify({"box": updated})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/boxes/<box_id>", methods=["DELETE"])
+def api_delete_box(box_id: str):
+    ok = store.delete_box(box_id)
+    if not ok:
+        return jsonify({"error": "收纳箱不存在"}), 404
+    return jsonify({"ok": True})
+
+
+@app.route("/api/boxes/<box_id>/pin", methods=["POST"])
+def api_pin_box(box_id: str):
+    data = request.get_json(silent=True) or {}
+    pinned = data.get("pinned", None)
+    updated = store.pin_box(box_id, pinned=pinned)
+    if not updated:
+        return jsonify({"error": "收纳箱不存在"}), 404
+    return jsonify({"box": updated})
+
+
+@app.route("/api/boxes/reorder", methods=["PUT"])
+def api_reorder_boxes():
+    data = request.get_json(silent=True) or {}
+    ordered_ids = data.get("ordered_ids") or []
+    if not isinstance(ordered_ids, list):
+        return jsonify({"error": "ordered_ids 参数无效"}), 400
+    boxes = store.reorder_boxes([str(x) for x in ordered_ids])
+    return jsonify({"boxes": boxes})
+
+
+@app.route("/api/boxes/<box_id>/random", methods=["POST"])
+def api_toggle_box_random(box_id: str):
+    data = request.get_json(silent=True) or {}
+    include = data.get("include", None)
+    updated = store.set_box_random(box_id, include=include)
+    if not updated:
+        return jsonify({"error": "收纳箱不存在"}), 404
+    return jsonify({"box": updated})
+
+
+@app.route("/api/boxes/random-pool", methods=["PUT"])
+def api_set_random_pool():
+    data = request.get_json(silent=True) or {}
+    included_ids = data.get("included_ids") or []
+    if not isinstance(included_ids, list):
+        return jsonify({"error": "included_ids 参数无效"}), 400
+    boxes = store.set_boxes_random_pool([str(x) for x in included_ids])
+    return jsonify({"boxes": boxes})
+
+
+@app.route("/api/random-feed")
+def api_random_feed():
+    return jsonify(store.get_random_pool_videos())
+
+
+@app.route("/api/changelog")
+def api_changelog():
+    log_path = BASE_DIR / "CHANGELOG.md"
+    if not log_path.exists():
+        return jsonify({"content": "暂无更新日志"})
+    return jsonify({"content": log_path.read_text(encoding="utf-8")})
+
+
+@app.route("/api/boxes/<box_id>/videos")
+def api_box_videos(box_id: str):
+    sort_by = request.args.get("sort_by", "name")
+    sort_order = request.args.get("sort_order", "asc")
+    refresh = request.args.get("refresh", "0") == "1"
+    try:
+        scan = store.get_box_scan(box_id, refresh=refresh)
+    except KeyError:
+        return jsonify({"error": "收纳箱不存在"}), 404
+
+    if refresh:
+        _media().invalidate_thumbnails([v["id"] for v in scan["videos"]])
+
+    videos = sort_videos(scan["videos"], sort_by=sort_by, sort_order=sort_order)
+    return jsonify({
+        "box": scan["box"],
+        "exists": scan["exists"],
+        "video_count": scan["video_count"],
+        "total_size": scan["total_size"],
+        "cached": bool(scan.get("cached", False)),
+        "cached_at": scan.get("cached_at", 0),
+        "videos": videos,
+    })
+
+
+@app.route("/api/boxes/<box_id>/probe", methods=["POST"])
+def api_probe_box_videos(box_id: str):
+    data = request.get_json(silent=True) or {}
+    limit = max(1, min(int(data.get("limit", 24)), 80))
+    try:
+        scan = store.get_box_scan(box_id, refresh=False)
+    except KeyError:
+        return jsonify({"error": "收纳箱不存在"}), 404
+
+    updated = {}
+    new_cache = {}
+    checked = 0
+    for v in scan["videos"]:
+        if v["duration"] is not None:
+            continue
+        if checked >= limit:
+            break
+        checked += 1
+        probed = _media().probe_video(v["path"])
+        meta = {"size": v["size"], "mtime": v["mtime"], **probed}
+        new_cache[v["path"]] = meta
+        updated[v["id"]] = probed
+
+    if new_cache:
+        store.set_cached_meta_batch(new_cache)
+    if updated:
+        store.update_box_cache_meta(box_id, updated)
+
+    remaining = sum(1 for v in scan["videos"] if v["duration"] is None) - len(updated)
+    return jsonify({"updated": updated, "remaining": max(0, remaining)})
+
+
+@app.route("/api/search")
+def api_search():
+    query = request.args.get("q", "")
+    sort_by = request.args.get("sort_by", "name")
+    sort_order = request.args.get("sort_order", "asc")
+    res = store.search_all_boxes(query)
+    res["videos"] = sort_videos(res["videos"], sort_by=sort_by, sort_order=sort_order)
+    return jsonify(res)
+
+
+@app.route("/api/preferences", methods=["PATCH"])
+def api_update_prefs():
+    data = request.get_json(silent=True) or {}
+    prefs = store.update_preferences(data)
+    return jsonify({"preferences": prefs})
+
+
+@app.route("/api/thumb/<video_id>")
+def api_thumb(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path:
+        return _placeholder_thumb()
+
+    cover_mode = request.args.get("mode", "") == "cover"
+    force = request.args.get("refresh", "0") == "1" or request.args.get("force", "0") == "1"
+    try:
+        st = os.stat(file_path)
+        meta = store.get_cached_meta(file_path, st.st_size, st.st_mtime)
+        dur = meta.get("duration") if meta else None
+    except OSError:
+        dur = None
+
+    thumb = _media().get_or_create_thumbnail(video_id, file_path, duration_hint=dur, cover_mode=cover_mode, force=force)
+    if thumb and thumb.exists():
+        try:
+            thumb_stat = thumb.stat()
+            data = thumb.read_bytes()
+            resp = send_file(
+                BytesIO(data),
+                mimetype="image/jpeg",
+                last_modified=thumb_stat.st_mtime,
+                conditional=True,
+                max_age=0,
+            )
+            resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            return resp
+        except OSError:
+            pass
+    return _placeholder_thumb()
+
+
+def _placeholder_thumb():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270">'
+        '<rect width="480" height="270" fill="#1e202b"/>'
+        '<circle cx="240" cy="135" r="34" fill="#2c2f40"/>'
+        '<polygon points="230,118 260,135 230,152" fill="#8b92a8"/>'
+        "</svg>"
+    )
+    return Response(svg, mimetype="image/svg+xml")
+
+
+def _ensure_video_meta(file_path: str) -> dict:
+    st = os.stat(file_path)
+    meta = store.get_cached_meta(file_path, st.st_size, st.st_mtime)
+    if meta is None:
+        probed = _media().probe_video(file_path)
+        meta = {"size": st.st_size, "mtime": st.st_mtime, **probed}
+        store.set_cached_meta_batch({file_path: meta})
+    return meta
+
+
+@app.route("/api/video/<video_id>/stream-info")
+def api_stream_info(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path:
+        return jsonify({"error": "视频文件不存在"}), 404
+    meta = _ensure_video_meta(file_path)
+    social = store.get_social_snapshot()
+    return jsonify({
+        "id": video_id,
+        "duration": meta.get("duration", 0.0),
+        "width": meta.get("width", 0),
+        "height": meta.get("height", 0),
+        "vcodec": meta.get("vcodec", ""),
+        "acodec": meta.get("acodec", ""),
+        "has_audio": meta.get("has_audio", True),
+        "direct_play": bool(meta.get("direct_play", False)),
+        "rotation": store.get_video_rotation(video_id),
+        "stretch": store.get_video_stretch(video_id),
+        "is_favorite": video_id in social["favorites"],
+        "likes": int(social["video_likes"].get(video_id, 0)),
+        "comment_count": int(social["comment_counts"].get(video_id, 0)),
+        "raw_url": f"/api/video/{video_id}/raw",
+        "hls_url": f"/api/hls/{video_id}/playlist.m3u8",
+    })
+
+
+@app.route("/api/favorites")
+def api_favorites():
+    refresh = request.args.get("refresh", "0") == "1"
+    videos = store.list_favorite_videos()
+    if refresh:
+        _media().invalidate_thumbnails([v["id"] for v in videos])
+    # Default favorite view preserves favorited order unless sorted explicitly, or apply sort
+    return jsonify({
+        "count": len(videos),
+        "videos": videos,
+    })
+
+
+@app.route("/api/video/<video_id>/favorite", methods=["POST"])
+def api_toggle_favorite(video_id: str):
+    data = request.get_json(silent=True) or {}
+    fav = data.get("favorite", None)
+    return jsonify(store.toggle_favorite(video_id, favorite=fav))
+
+
+@app.route("/api/video/<video_id>/like", methods=["POST"])
+def api_like_video(video_id: str):
+    data = request.get_json(silent=True) or {}
+    delta = data.get("delta", 1)
+    try:
+        return jsonify(store.like_video(video_id, delta=int(delta)))
+    except (ValueError, TypeError):
+        return jsonify({"error": "点赞参数无效"}), 400
+
+
+@app.route("/api/video/<video_id>/comments")
+def api_get_comments(video_id: str):
+    return jsonify({"comments": store.get_comments(video_id)})
+
+
+@app.route("/api/video/<video_id>/comments", methods=["POST"])
+def api_add_comment(video_id: str):
+    data = request.get_json(silent=True) or {}
+    try:
+        res = store.add_comment(
+            video_id=video_id,
+            content=data.get("content", ""),
+            author=data.get("author"),
+            avatar=data.get("avatar"),
+        )
+        return jsonify(res)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/video/<video_id>/comments/<comment_id>", methods=["DELETE"])
+def api_delete_comment(video_id: str, comment_id: str):
+    return jsonify(store.delete_comment(video_id, comment_id))
+
+
+@app.route("/api/user-profile", methods=["PATCH"])
+def api_update_user_profile():
+    data = request.get_json(silent=True) or {}
+    profile = store.update_user_profile(
+        name=data.get("name"),
+        avatar=data.get("avatar"),
+    )
+    return jsonify({"user_profile": profile})
+
+
+@app.route("/api/video/<video_id>/rotation", methods=["PATCH"])
+def api_set_video_rotation(video_id: str):
+    data = request.get_json(silent=True) or {}
+    if "rotation" not in data:
+        return jsonify({"error": "缺少 rotation 参数"}), 400
+    try:
+        rot = store.set_video_rotation(video_id, int(data["rotation"]))
+        return jsonify({"video_id": video_id, "rotation": rot})
+    except (ValueError, TypeError):
+        return jsonify({"error": "无效的旋转角度"}), 400
+
+
+@app.route("/api/video/<video_id>/stretch", methods=["PATCH"])
+def api_set_video_stretch(video_id: str):
+    data = request.get_json(silent=True) or {}
+    cur = store.get_video_stretch(video_id)
+    try:
+        sx = float(data.get("x", cur["x"]))
+        sy = float(data.get("y", cur["y"]))
+        stretch = store.set_video_stretch(video_id, sx, sy)
+        return jsonify({"video_id": video_id, "stretch": stretch})
+    except (ValueError, TypeError):
+        return jsonify({"error": "无效的拉伸比例参数"}), 400
+
+
+@app.route("/api/video/<video_id>/rename", methods=["PATCH"])
+def api_rename_video(video_id: str):
+    data = request.get_json(silent=True) or {}
+    new_name = data.get("name", "")
+    mode = (data.get("mode") or "app").strip()
+    if mode == "disk":
+        try:
+            _media().cancel_video_ffmpeg(video_id=video_id, file_path=store.get_video_path(video_id))
+        except Exception:
+            pass
+    try:
+        result = store.rename_video(video_id, new_name=new_name, mode=mode)
+        return jsonify({"video": result})
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/media/release", methods=["POST"])
+def api_media_release():
+    data = request.get_json(silent=True) or {}
+    if data.get("all"):
+        killed = _media().kill_all_ffmpeg()
+        return jsonify({"ok": True, "killed": killed})
+    vid = (data.get("video_id") or "").strip()
+    killed = 0
+    if vid:
+        killed = _media().cancel_video_ffmpeg(video_id=vid, file_path=store.get_video_path(vid))
+    return jsonify({"ok": True, "killed": killed})
+
+
+@app.route("/api/video/<video_id>/raw")
+def api_video_raw(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path or not os.path.isfile(file_path):
+        return jsonify({"error": "视频文件不存在"}), 404
+
+    file_size = os.path.getsize(file_path)
+    mime = _guess_video_mime(file_path)
+    range_header = request.headers.get("Range")
+
+    if not range_header:
+        return send_file(file_path, mimetype=mime, conditional=True)
+
+    # Parse HTTP Range: bytes=start-end
+    try:
+        unit, rng = range_header.strip().split("=", 1)
+        if unit != "bytes":
+            return Response(status=416)
+        start_str, end_str = rng.split("-", 1)
+        if start_str == "":
+            suffix = int(end_str)
+            start = max(0, file_size - suffix)
+            end = file_size - 1
+        else:
+            start = int(start_str)
+            end = int(end_str) if end_str else file_size - 1
+        if start < 0 or start >= file_size:
+            resp = Response(status=416)
+            resp.headers["Content-Range"] = f"bytes */{file_size}"
+            return resp
+        end = min(end, file_size - 1)
+    except Exception:
+        return Response(status=416)
+
+    length = end - start + 1
+    chunk_size = 256 * 1024
+
+    def generate():
+        with open(file_path, "rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                to_read = min(chunk_size, remaining)
+                data = f.read(to_read)
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+
+    resp = Response(generate(), status=206, mimetype=mime, direct_passthrough=True)
+    resp.headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+    resp.headers["Accept-Ranges"] = "bytes"
+    resp.headers["Content-Length"] = str(length)
+    return resp
+
+
+@app.route("/api/hls/<video_id>/playlist.m3u8")
+def api_hls_playlist(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path:
+        return Response("Not Found", status=404)
+    meta = _ensure_video_meta(file_path)
+    playlist = _media().build_hls_playlist(video_id, meta.get("duration") or 0.0)
+    resp = Response(playlist, mimetype="application/vnd.apple.mpegurl")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/hls/<video_id>/seg_<int:seg_idx>.ts")
+def api_hls_segment(video_id: str, seg_idx: int):
+    file_path = store.get_video_path(video_id)
+    if not file_path:
+        return Response("Not Found", status=404)
+    meta = _ensure_video_meta(file_path)
+    try:
+        seg_path = _media().get_or_render_hls_segment(
+            video_id=video_id,
+            file_path=file_path,
+            seg_idx=seg_idx,
+            duration=meta.get("duration") or 0.0,
+            has_audio=bool(meta.get("has_audio", True)),
+            prefetch_next=True,
+        )
+        return send_file(str(seg_path), mimetype="video/mp2t")
+    except Exception as exc:
+        return Response(f"Transcode error: {exc}", status=500)
+
+
+@app.route("/api/video/<video_id>/reveal", methods=["POST"])
+def api_reveal_video(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path:
+        return jsonify({"error": "文件不存在"}), 404
+    _reveal_in_file_manager(file_path, is_dir=False)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/boxes/<box_id>/reveal", methods=["POST"])
+def api_reveal_box(box_id: str):
+    box = store.get_box(box_id)
+    if not box or not os.path.isdir(box["path"]):
+        return jsonify({"error": "文件夹不存在"}), 404
+    _reveal_in_file_manager(box["path"], is_dir=True)
+    return jsonify({"ok": True})
+
+
+def _compute_mini_window_size(
+    vw: int,
+    vh: int,
+    rotation: int = 0,
+    target_w: Optional[float] = None,
+    target_h: Optional[float] = None,
+):
+    """Compute mini window outer (width, height) matching the video's display size cleanly."""
+    screen_w, screen_h = 1440, 900
+    try:
+        import webview
+        if getattr(webview, "screens", None):
+            sc = webview.screens[0]
+            screen_w = int(getattr(sc, "width", 1440) or 1440)
+            screen_h = int(getattr(sc, "height", 900) or 900)
+    except Exception:
+        pass
+
+    max_inner_w = max(480, int(screen_w * 0.85))
+    max_inner_h = max(360, int(screen_h * 0.85))
+    min_inner_w, min_inner_h = 280, 200
+
+    rot = ((int(rotation or 0) % 360) + 360) % 360
+    right_angle = rot in (90, 270)
+    raw_w = int(vw or 0)
+    raw_h = int(vh or 0)
+    if raw_w <= 0 or raw_h <= 0:
+        eff_w, eff_h = 640, 360
+    elif right_angle:
+        eff_w, eff_h = raw_h, raw_w
+    else:
+        eff_w, eff_h = raw_w, raw_h
+
+    if target_w and target_h and target_w > 40 and target_h > 40:
+        inner_w = float(target_w)
+        inner_h = float(target_h)
+    else:
+        inner_w = float(eff_w)
+        inner_h = float(eff_h)
+        cap_w = min(980, max_inner_w)
+        cap_h = min(780, max_inner_h)
+        if inner_w > cap_w or inner_h > cap_h:
+            scale = min(cap_w / inner_w, cap_h / inner_h)
+            inner_w *= scale
+            inner_h *= scale
+        elif inner_w < min_inner_w and inner_h < min_inner_h:
+            scale = min(min_inner_w / inner_w, min_inner_h / inner_h)
+            inner_w *= scale
+            inner_h *= scale
+
+    # Clamp while preserving aspect ratio
+    if inner_w > max_inner_w or inner_h > max_inner_h:
+        s = min(max_inner_w / inner_w, max_inner_h / inner_h)
+        inner_w *= s
+        inner_h *= s
+
+    frame_w = 16 if IS_WINDOWS else 0
+    frame_h = 39 if IS_WINDOWS else 28
+    win_w = max(280, int(round(inner_w)) + frame_w)
+    win_h = max(220, int(round(inner_h)) + frame_h)
+    return win_w, win_h, screen_w, screen_h
+
+
+@app.route("/mini/<video_id>")
+def page_mini_player(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path:
+        return Response("视频文件不存在", status=404)
+    alias = store._data.get("video_aliases", {}).get(video_id)
+    video_name = alias or os.path.splitext(os.path.basename(file_path))[0]
+    prefs = store.get_preferences()
+    return render_template(
+        "mini_player.html",
+        video_id=video_id,
+        video_name=video_name,
+        win_id=request.args.get("win_id", ""),
+        start_time=float(request.args.get("t", 0) or 0),
+        rotation=int(request.args.get("rot", store.get_video_rotation(video_id)) or 0),
+        speed=float(request.args.get("speed", prefs.get("speed", 1.0)) or 1.0),
+        volume=float(request.args.get("vol", prefs.get("volume", 0.9)) or 0.9),
+        muted=request.args.get("muted", "1" if prefs.get("muted") else "0") == "1",
+    )
+
+
+@app.route("/api/mini-window", methods=["POST"])
+def api_open_mini_window():
+    global _mini_spawn_count
+    data = request.get_json(silent=True) or {}
+    video_id = (data.get("video_id") or "").strip()
+    file_path = store.get_video_path(video_id)
+    if not file_path or not os.path.isfile(file_path):
+        return jsonify({"error": "视频文件不存在"}), 404
+
+    meta = _ensure_video_meta(file_path)
+    rot = int(data.get("rotation") if data.get("rotation") is not None else store.get_video_rotation(video_id))
+    win_w, win_h, screen_w, screen_h = _compute_mini_window_size(
+        vw=int(meta.get("width") or 0),
+        vh=int(meta.get("height") or 0),
+        rotation=rot,
+        target_w=data.get("target_w"),
+        target_h=data.get("target_h"),
+    )
+
+    prefs = store.get_preferences()
+    start_t = max(0.0, float(data.get("start_time", 0) or 0))
+    speed = float(data.get("speed", prefs.get("speed", 1.0)) or 1.0)
+    vol = float(data.get("volume", prefs.get("volume", 0.9)) or 0.9)
+    muted = bool(data.get("muted", prefs.get("muted", False)))
+
+    alias = store._data.get("video_aliases", {}).get(video_id)
+    video_name = alias or os.path.splitext(os.path.basename(file_path))[0]
+    win_id = uuid.uuid4().hex[:8]
+    mini_path = (
+        f"/mini/{video_id}?win_id={win_id}&t={start_t:.2f}&rot={rot}"
+        f"&speed={speed}&vol={vol}&muted={1 if muted else 0}"
+    )
+
+    if _main_window is not None and _server_url:
+        try:
+            import webview
+
+            with _mini_windows_lock:
+                _mini_spawn_count += 1
+                idx = (_mini_spawn_count - 1) % 7
+            x = min(max(40, 80 + idx * 42), max(40, screen_w - win_w - 20))
+            y = min(max(40, 60 + idx * 36), max(40, screen_h - win_h - 40))
+
+            def _spawn_native():
+                try:
+                    w = webview.create_window(
+                        title=f"🎬 {video_name} - VideoBox 小窗",
+                        url=f"{_server_url}{mini_path}",
+                        width=win_w,
+                        height=win_h,
+                        x=x,
+                        y=y,
+                        resizable=True,
+                        min_size=(260, 200),
+                        background_color="#0b0c10",
+                    )
+                    if w is not None:
+                        with _mini_windows_lock:
+                            _mini_windows[win_id] = w
+
+                        def _on_closed():
+                            with _mini_windows_lock:
+                                _mini_windows.pop(win_id, None)
+
+                        w.events.closed += _on_closed
+                except Exception:
+                    pass
+
+            threading.Thread(target=_spawn_native, daemon=True).start()
+            return jsonify({
+                "ok": True,
+                "handled": "native",
+                "win_id": win_id,
+                "width": win_w,
+                "height": win_h,
+                "mini_url": mini_path,
+            })
+        except Exception:
+            pass
+
+    return jsonify({
+        "ok": True,
+        "handled": "browser",
+        "win_id": win_id,
+        "width": win_w,
+        "height": win_h,
+        "mini_url": mini_path,
+    })
+
+
+@app.route("/api/mini-window/<win_id>/topmost", methods=["POST"])
+def api_mini_window_topmost(win_id: str):
+    data = request.get_json(silent=True) or {}
+    on_top = bool(data.get("on_top", False))
+    with _mini_windows_lock:
+        w = _mini_windows.get(win_id)
+    if w is None:
+        return jsonify({"ok": False, "error": "小窗不存在"}), 404
+    try:
+        w.on_top = on_top
+        return jsonify({"ok": True, "on_top": on_top})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/api/ping")
+def api_ping():
+    return jsonify({"app": "VideoBox", "ok": True})
+
+
+@app.route("/api/open-file", methods=["POST"])
+def api_open_file():
+    data = request.get_json(silent=True) or {}
+    file_path = (data.get("path") or "").strip()
+    if not file_path:
+        return jsonify({"error": "缺少文件路径"}), 400
+    try:
+        payload = _queue_open_file(file_path)
+        return jsonify({
+            "ok": True,
+            "seq": payload["seq"],
+            "target_video_id": payload["target_video_id"],
+            "count": len(payload["videos"]),
+        })
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+
+
+@app.route("/api/open-file/pending")
+def api_open_file_pending():
+    after_seq = int(request.args.get("after_seq", 0) or 0)
+    with _open_lock:
+        payload = dict(_open_payload) if _open_payload else None
+        cur_seq = _open_seq
+    if payload and payload["seq"] > after_seq:
+        return jsonify({"has_new": True, **payload})
+    return jsonify({"has_new": False, "seq": cur_seq})
+
+
+@app.route("/api/window/fullscreen", methods=["POST"])
+def api_toggle_fullscreen():
+    if _main_window is not None:
+        try:
+            _main_window.toggle_fullscreen()
+            return jsonify({"ok": True, "handled": "native"})
+        except Exception:
+            pass
+    return jsonify({"ok": True, "handled": "browser"})
+
+
+def _find_free_port(preferred: int = 18765) -> int:
+    if _is_port_free(preferred):
+        return preferred
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def main() -> None:
+    global _main_window, _server_url
+    parser = argparse.ArgumentParser(description="视频收纳箱 · 短视频播放器")
+    parser.add_argument("file_path", nargs="?", default=None, help="要立即播放的本地视频文件路径")
+    parser.add_argument("--web", action="store_true", help="仅启动服务并在浏览器中打开")
+    parser.add_argument("--port", type=int, default=0, help="指定监听端口")
+    args = parser.parse_args()
+
+    target_file = (args.file_path or "").strip() or None
+    preferred_port = args.port or 18765
+    if target_file and _try_forward_to_running_instance(preferred_port, target_file):
+        return
+
+    if target_file:
+        try:
+            _queue_open_file(target_file)
+        except FileNotFoundError:
+            pass
+
+    port = args.port or _find_free_port(18765)
+    url = f"http://127.0.0.1:{port}"
+    _server_url = url
+    _write_running_port(port)
+    atexit.register(_cleanup_running_port, port)
+
+    if args.web:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False)
+        return
+
+    server_thread = threading.Thread(
+        target=lambda: app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False),
+        daemon=True,
+    )
+    server_thread.start()
+    threading.Thread(target=_media, daemon=True).start()
+
+    try:
+        import webview
+
+        _main_window = webview.create_window(
+            title="视频收纳箱 · 短视频播放器",
+            url=url,
+            width=1400,
+            height=880,
+            min_size=(960, 620),
+            background_color="#121318",
+        )
+        if IS_WINDOWS:
+            _main_window.events.shown += lambda: _focus_main_window()
+        ico_path = BASE_DIR / "static" / "videobox.ico"
+        start_kwargs = {}
+        if IS_WINDOWS and ico_path.exists():
+            start_kwargs["icon"] = str(ico_path)
+        webview.start(**start_kwargs)
+    except Exception as exc:
+        print(f"[VideoBox] Desktop WebView fallback to browser ({exc})", file=sys.stderr)
+        webbrowser.open(url)
+        server_thread.join()
+    finally:
+        try:
+            _media().kill_all_ffmpeg()
+        except Exception:
+            pass
+        _cleanup_running_port(port)
+
+
+if __name__ == "__main__":
+    main()

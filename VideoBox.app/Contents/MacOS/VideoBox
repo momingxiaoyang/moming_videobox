@@ -1,0 +1,10 @@
+#!/bin/bash
+APP_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+VENV_PY="$APP_DIR/.venv_mac/bin/python"
+if [ -x "$VENV_PY" ]; then
+    exec "$VENV_PY" "$APP_DIR/app.py"
+fi
+if [ -f "$APP_DIR/VideoBox_Mac.command" ]; then
+    # Open in Terminal on first bootstrap so user sees dependency installation progress
+    open -a Terminal "$APP_DIR/VideoBox_Mac.command"
+fi

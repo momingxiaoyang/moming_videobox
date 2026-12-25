@@ -1,0 +1,3892 @@
+(() => {
+  "use strict";
+
+  const SPEED_LIST = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3];
+
+  const state = {
+    boxes: [],
+    preferences: {
+      speed: 1.0,
+      long_press_speed: 2.0, // 2.0 | 3.0 when holding ArrowRight
+      sort_by: "name",
+      sort_order: "asc",
+      play_mode: "sequence", // sequence | loop | pause
+      volume: 0.9,
+      muted: false,
+      cover_mode: false,
+      hover_sound: false,    // hover preview sound (default muted)
+      fit_mode: "contain",   // contain | cover | fill | original
+      video_scale: 1.0,
+      rename_mode: "disk",   // disk | app
+      add_include_subfolders: true,
+      drawer_open: false,
+    },
+    boxCache: {},            // box_id -> { box, videos, exists, total_size, video_count }
+    thumbBust: 0,            // cache-buster bumped on manual refresh so updated covers reload
+    videoRotations: {},      // video_id -> 0|90|180|270
+    currentRotation: 0,
+    videoStretches: {},      // video_id -> { x, y }
+    currentStretch: { x: 1.0, y: 1.0 },
+    activeView: "overview", // overview | box-grid | global-search | favorites
+    currentBoxId: null,
+    currentBoxData: null, // { box, videos, exists, total_size }
+    gridVideosRaw: [],    // unsorted from server or sorted
+    gridVideosSorted: [],
+    searchQuery: "",
+    probeAbortId: 0,
+
+    // Favorites & Social state
+    favoritesCount: 0,
+    favoritesRaw: [],
+    favoritesSorted: [],
+    favoritesSearch: "",
+    userProfile: { name: "我", avatar: "😎" },
+
+    // Global search state
+    globalQuery: "",
+    globalSearchRaw: [],
+    globalSearchSorted: [],
+    globalSearchBoxes: [],
+    globalFilterBoxId: "all",
+    globalSearchToken: 0,
+
+    // Player state
+    playerOpen: false,
+    lastOpenSeq: 0,
+    externalSession: false,
+    tempBox: null, // { id: "__temp_dir__", name, path, video_count, videos }
+    randomFeedMode: false,
+    randomHistory: [],
+    randomHistoryPos: -1,
+    playingBoxId: null,
+    queue: [],
+    currentIndex: -1,
+    currentVideo: null,
+    drawerOpen: false,
+    drawerMode: "boxes", // boxes | comments
+    drawerBoxId: null,
+    drawerVideos: [],
+    currentComments: [],
+    hls: null,
+    activeHlsVideoId: null,
+    loadToken: 0,
+    wheelLockUntil: 0,
+    isDraggingProgress: false,
+    durationFallback: 0,
+
+    // Modals
+    batchCandidates: [],
+    renameBoxId: null,
+  };
+
+  const rightHoldState = {
+    down: false,
+    longActive: false,
+    timer: null,
+    wasPaused: false,
+  };
+
+  // DOM helpers
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    navOverview: $("nav-overview"),
+    navRandomFeed: $("nav-random-feed"),
+    randomPoolBadge: $("random-pool-badge"),
+    navGlobalSearch: $("nav-global-search"),
+    globalSearchBadge: $("global-search-badge"),
+    navFavorites: $("nav-favorites"),
+    favoritesBadge: $("favorites-badge"),
+    sidebarGlobalSearch: $("sidebar-global-search"),
+    sidebarGlobalSearchClear: $("sidebar-global-search-clear"),
+    toggleCoverMode: $("toggle-cover-mode"),
+    totalBoxesBadge: $("total-boxes-badge"),
+    sidebarBoxList: $("sidebar-box-list"),
+    viewOverview: $("view-overview"),
+    viewBoxGrid: $("view-box-grid"),
+    viewGlobalSearch: $("view-global-search"),
+    viewFavorites: $("view-favorites"),
+    overviewEmpty: $("overview-empty"),
+    overviewGrid: $("overview-grid"),
+    overviewGlobalSearch: $("overview-global-search"),
+
+    globalSearchInput: $("global-search-input"),
+    globalSearchClear: $("global-search-clear"),
+    globalSearchStats: $("global-search-stats"),
+    globalSearchBoxFilters: $("global-search-box-filters"),
+    globalSearchEmpty: $("global-search-empty"),
+    globalEmptyTitle: $("global-empty-title"),
+    globalEmptyDesc: $("global-empty-desc"),
+    globalVideoGrid: $("global-video-grid"),
+
+    favoritesStats: $("favorites-stats"),
+    favoritesSearchInput: $("favorites-search-input"),
+    favoritesSearchClear: $("favorites-search-clear"),
+    favoritesSortGroup: $("favorites-sort-group"),
+    favoritesEmpty: $("favorites-empty"),
+    favoritesVideoGrid: $("favorites-video-grid"),
+    globalSortGroup: $("global-sort-group"),
+
+    boxGridTitle: $("box-grid-title"),
+    boxGridStats: $("box-grid-stats"),
+    boxGridPath: $("box-grid-path"),
+    boxGridEmpty: $("box-grid-empty"),
+    boxGridEmptyDesc: $("box-grid-empty-desc"),
+    videoGrid: $("video-grid"),
+    gridSearchInput: $("grid-search-input"),
+    gridSearchClear: $("grid-search-clear"),
+    gridSortGroup: $("grid-sort-group"),
+
+    playerOverlay: $("player-overlay"),
+    playerStage: $("player-stage"),
+    videoContainer: $("video-container"),
+    mainVideo: $("main-video"),
+    playerLoading: $("player-loading"),
+    playerLoadingText: $("player-loading-text"),
+    centerFlash: $("player-center-flash"),
+    boostBadge: $("player-boost-badge"),
+    playerQueueBadge: $("player-queue-badge"),
+    playerTranscodeBadge: $("player-transcode-badge"),
+    playerBoxTag: $("player-box-tag"),
+    playerDateTag: $("player-date-tag"),
+    playerVideoTitle: $("player-video-title"),
+    playerMetaTags: $("player-meta-tags"),
+
+    sideSortLabel: $("side-sort-label"),
+    sideSpeedBadge: $("side-speed-badge"),
+    sideRotateBadge: $("side-rotate-badge"),
+    sideFitLabel: $("side-fit-label"),
+    btnSideLike: $("btn-side-like"),
+    sideLikeCount: $("side-like-count"),
+    btnSideComment: $("btn-side-comment"),
+    sideCommentCount: $("side-comment-count"),
+    btnSideFav: $("btn-side-fav"),
+    sideFavLabel: $("side-fav-label"),
+    btnSideDrawer: $("btn-side-drawer"),
+    popoverSpeed: $("popover-speed"),
+    speedOptionsList: $("speed-options-list"),
+    popoverRotate: $("popover-rotate"),
+    popoverFit: $("popover-fit"),
+    videoScaleSlider: $("video-scale-slider"),
+    scaleValueLabel: $("scale-value-label"),
+    videoStretchX: $("video-stretch-x"),
+    videoStretchY: $("video-stretch-y"),
+    stretchXLabel: $("stretch-x-label"),
+    stretchYLabel: $("stretch-y-label"),
+    popoverSort: $("popover-sort"),
+    btnReshuffle: $("btn-reshuffle"),
+
+    progressWrapper: $("progress-wrapper"),
+    progressBuffered: $("progress-buffered"),
+    progressFilled: $("progress-filled"),
+    progressThumb: $("progress-thumb"),
+    progressTooltip: $("progress-tooltip"),
+    btnPlayPause: $("btn-play-pause"),
+    timeCurrent: $("time-current"),
+    timeTotal: $("time-total"),
+    ctrlVideoFormat: $("ctrl-video-format"),
+    btnCtrlMode: $("btn-ctrl-mode"),
+    btnCtrlSort: $("btn-ctrl-sort"),
+    btnCtrlSpeed: $("btn-ctrl-speed"),
+    btnCtrlRotate: $("btn-ctrl-rotate"),
+    btnCtrlFit: $("btn-ctrl-fit"),
+    btnMute: $("btn-mute"),
+    volumeSlider: $("volume-slider"),
+    btnCtrlDrawer: $("btn-ctrl-drawer"),
+
+    playerDrawer: $("player-drawer"),
+    tabDrawerBoxes: $("tab-drawer-boxes"),
+    tabDrawerComments: $("tab-drawer-comments"),
+    drawerCommentBadge: $("drawer-comment-badge"),
+    drawerBoxesPane: $("drawer-boxes-pane"),
+    drawerCommentsPane: $("drawer-comments-pane"),
+    btnDrawerLocate: $("btn-drawer-locate"),
+    drawerBoxTabs: $("drawer-box-tabs"),
+    drawerBoxMeta: $("drawer-box-meta"),
+    drawerVideoGrid: $("drawer-video-grid"),
+
+    btnCommentAvatar: $("btn-comment-avatar"),
+    inputCommentAuthor: $("input-comment-author"),
+    commentsList: $("comments-list"),
+    inputCommentContent: $("input-comment-content"),
+    btnSendComment: $("btn-send-comment"),
+  };
+
+  // ========================================================
+  // Utilities
+  // ========================================================
+  function toast(msg) {
+    const box = $("toast-container");
+    const node = document.createElement("div");
+    node.className = "toast";
+    node.textContent = msg;
+    box.appendChild(node);
+    setTimeout(() => node.remove(), 2600);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `请求失败 (${res.status})`);
+    }
+    return data;
+  }
+
+  function formatDuration(sec) {
+    if (!sec || !isFinite(sec) || sec <= 0) return "--:--";
+    const total = Math.floor(sec);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let idx = 0;
+    let val = bytes;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx++;
+    }
+    return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+  }
+
+  function formatDate(ts) {
+    if (!ts) return "";
+    const d = new Date(ts * 1000);
+    const now = new Date();
+    const diffDays = Math.floor((now - d) / 86400000);
+    if (diffDays === 0) return "今天";
+    if (diffDays === 1) return "昨天";
+    if (diffDays > 1 && diffDays < 7) return `${diffDays}天前`;
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    if (d.getFullYear() === now.getFullYear()) return `${m}月${day}日`;
+    return `${d.getFullYear()}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+
+  function formatDateTime(ts) {
+    if (!ts) return "";
+    const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
+    if (Number.isNaN(d.getTime())) return String(ts);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${y}-${m}-${day} ${hh}:${mm}`;
+  }
+
+  function naturalCompare(a, b) {
+    return a.localeCompare(b, "zh-Hans-CN", { numeric: true, sensitivity: "base" });
+  }
+
+  function shuffleCopy(arr) {
+    const out = arr.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+
+  function sortVideoList(videos, sortBy, sortOrder) {
+    if (sortBy === "random") {
+      return shuffleCopy(videos);
+    }
+    const sign = sortOrder === "desc" ? -1 : 1;
+    return videos.slice().sort((a, b) => {
+      if (sortBy === "time") {
+        const diff = (a.mtime || 0) - (b.mtime || 0);
+        if (diff !== 0) return diff * sign;
+      } else if (sortBy === "size") {
+        const diff = (a.size || 0) - (b.size || 0);
+        if (diff !== 0) return diff * sign;
+      } else if (sortBy === "duration") {
+        const aMissing = a.duration === null || a.duration === undefined;
+        const bMissing = b.duration === null || b.duration === undefined;
+        if (aMissing !== bMissing) return aMissing ? 1 : -1;
+        const diff = (a.duration || 0) - (b.duration || 0);
+        if (diff !== 0) return diff * sign;
+      } else if (sortBy === "likes") {
+        const diff = (a.likes || 0) - (b.likes || 0);
+        if (diff !== 0) return diff * sign;
+      }
+      return naturalCompare(a.name || a.filename, b.name || b.filename) * sign;
+    });
+  }
+
+  function getSortShortLabel(sortBy, sortOrder) {
+    if (sortBy === "random") return "随机";
+    const arrow = sortOrder === "desc" ? "↓" : "↑";
+    if (sortBy === "time") return `时间${arrow}`;
+    if (sortBy === "size") return `大小${arrow}`;
+    if (sortBy === "duration") return `时长${arrow}`;
+    if (sortBy === "likes") return `点赞${arrow}`;
+    return `名称${arrow}`;
+  }
+
+  function getSortFullLabel(sortBy, sortOrder) {
+    if (sortBy === "random") return "🎲 随机播放";
+    const dir = sortOrder === "desc" ? "逆序" : "正序";
+    if (sortBy === "time") return `🕒 时间${dir}`;
+    if (sortBy === "size") return `💾 大小${dir}`;
+    if (sortBy === "duration") return `⏱ 时长${dir}`;
+    if (sortBy === "likes") return `❤️ 点赞${dir}`;
+    return `🔤 名称${dir}`;
+  }
+
+  function getBoxName(boxId) {
+    if (state.tempBox && boxId === state.tempBox.id) {
+      return state.tempBox.name;
+    }
+    const found = state.boxes.find((b) => b.id === boxId);
+    return found ? found.name : "收纳箱";
+  }
+
+  function getVisibleBoxes() {
+    if (state.externalSession && state.tempBox) {
+      return [state.tempBox];
+    }
+    return state.boxes;
+  }
+
+  function getThumbUrl(urlOrVideo) {
+    const base = typeof urlOrVideo === "string" ? urlOrVideo : (urlOrVideo && urlOrVideo.thumb_url) || "";
+    if (!base) return "";
+    const params = [];
+    if (state.preferences.cover_mode) params.push("mode=cover");
+    if (state.thumbBust) params.push(`t=${state.thumbBust}`);
+    if (!params.length) return base;
+    const sep = base.includes("?") ? "&" : "?";
+    return `${base}${sep}${params.join("&")}`;
+  }
+
+  // ========================================================
+  // State & Navigation
+  // ========================================================
+  async function loadInitialState(refresh = false) {
+    if (refresh) {
+      state.boxCache = {};
+      state.thumbBust = Date.now();
+    }
+    const data = await api(`/api/state${refresh ? "?refresh=1" : ""}`);
+    state.boxes = data.boxes || [];
+    state.videoRotations = data.video_rotations || {};
+    state.videoStretches = data.video_stretches || {};
+    state.favoritesCount = data.favorites_count || 0;
+    state.userProfile = { ...state.userProfile, ...(data.user_profile || {}) };
+    state.preferences = { ...state.preferences, ...(data.preferences || {}) };
+    applyPreferencesUI();
+    applyUserProfileUI();
+    renderSidebar();
+    renderOverview();
+    if (state.activeView === "favorites") {
+      await fetchAndRenderFavorites(refresh);
+    } else if (refresh && state.activeView === "box-grid" && state.currentBoxId) {
+      await fetchAndRenderBoxGrid(state.currentBoxId, true);
+    } else if (refresh && state.activeView === "global-search" && state.globalQuery.trim()) {
+      await performGlobalSearch(state.globalQuery);
+    }
+    if (refresh && state.playerOpen) {
+      if (state.currentVideo) {
+        el.mainVideo.poster = state.preferences.cover_mode ? getThumbUrl(state.currentVideo) : "";
+      }
+      if (state.drawerOpen && state.drawerMode === "boxes" && state.drawerBoxId) {
+        await loadDrawerBox(state.drawerBoxId);
+      }
+    }
+  }
+
+  async function savePreference(patch) {
+    state.preferences = { ...state.preferences, ...patch };
+    applyPreferencesUI();
+    try {
+      await api("/api/preferences", {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+    } catch (_) {}
+  }
+
+  function toggleCoverMode(force) {
+    const next = typeof force === "boolean" ? force : !state.preferences.cover_mode;
+    savePreference({ cover_mode: next });
+    renderOverview();
+    if (state.activeView === "box-grid") {
+      renderVideoGrid();
+    } else if (state.activeView === "global-search") {
+      renderGlobalSearchGrid();
+    } else if (state.activeView === "favorites") {
+      renderFavoritesGrid();
+    }
+    if (state.playerOpen && state.drawerOpen) {
+      renderDrawerVideos();
+    }
+    toast(next ? "已开启封面模式（优先显示视频封面）" : "已关闭封面模式（显示视频画面帧）");
+  }
+
+  function toggleHoverSound(force) {
+    const next = typeof force === "boolean" ? force : !state.preferences.hover_sound;
+    savePreference({ hover_sound: next });
+    toast(next ? "🔊 已开启悬停预览声音" : "🔇 已关闭悬停预览声音（静音）");
+  }
+
+  function applyPreferencesUI() {
+    const { speed, long_press_speed, sort_by, sort_order, play_mode, volume, muted, cover_mode, hover_sound } = state.preferences;
+
+    // Cover Mode UI
+    const isCover = Boolean(cover_mode);
+    el.toggleCoverMode.checked = isCover;
+    document.querySelectorAll(".cover-mode-btn").forEach((btn) => {
+      btn.classList.toggle("active", isCover);
+      btn.textContent = isCover ? "🖼 封面模式: 开" : "🖼 封面模式: 关";
+    });
+
+    // Hover Preview Speaker UI
+    const isHoverSound = Boolean(hover_sound);
+    document.querySelectorAll(".hover-sound-btn").forEach((btn) => {
+      btn.classList.toggle("active", isHoverSound);
+      btn.textContent = isHoverSound ? "🔊" : "🔇";
+      btn.title = isHoverSound
+        ? "悬停预览声音：开启（点击关闭静音）"
+        : "悬停预览声音：关闭（默认无声，点击开启）";
+    });
+
+    // Speed UI
+    const speedStr = `${Number(speed)}x`;
+    el.sideSpeedBadge.textContent = speedStr;
+    el.btnCtrlSpeed.textContent = `${speedStr} 倍速`;
+    if (!rightHoldState.longActive) {
+      el.mainVideo.playbackRate = Number(speed) || 1.0;
+    }
+
+    el.speedOptionsList.innerHTML = "";
+    SPEED_LIST.forEach((sp) => {
+      const btn = document.createElement("button");
+      btn.className = `speed-opt-btn ${Math.abs(Number(speed) - sp) < 0.01 ? "active" : ""}`;
+      btn.textContent = `${sp}x`;
+      btn.onclick = () => {
+        setPlaybackSpeed(sp);
+        el.popoverSpeed.classList.add("hidden");
+      };
+      el.speedOptionsList.appendChild(btn);
+    });
+
+    const holdSpeed = Number(long_press_speed) === 3 ? 3 : 2;
+    document.querySelectorAll(".hold-speed-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.holdSpeed) === holdSpeed);
+    });
+
+    // Sort UI
+    el.sideSortLabel.textContent = getSortShortLabel(sort_by, sort_order);
+    el.btnCtrlSort.textContent = getSortFullLabel(sort_by, sort_order);
+    document.querySelectorAll(".sort-opt-btn").forEach((btn) => {
+      const match = btn.dataset.sort === sort_by && (sort_by === "random" || btn.dataset.order === sort_order);
+      btn.classList.toggle("active", match);
+    });
+    el.btnReshuffle.classList.toggle("hidden", sort_by !== "random");
+
+    // Grid, Favorites & Global Search sort pills
+    [el.gridSortGroup, el.globalSortGroup, el.favoritesSortGroup].forEach((group) => {
+      if (!group) return;
+      group.querySelectorAll(".sort-pill").forEach((pill) => {
+        const s = pill.dataset.sort;
+        const isActive = s === sort_by;
+        pill.classList.toggle("active", isActive);
+        const dirSpan = pill.querySelector(".dir");
+        if (dirSpan) {
+          dirSpan.textContent = isActive ? (sort_order === "desc" ? "↓" : "↑") : "";
+        }
+      });
+    });
+
+    // Play mode
+    const modeMap = {
+      sequence: "🔁 顺序连播",
+      loop: "🔂 单集循环",
+      pause: "⏸ 播完暂停",
+    };
+    el.btnCtrlMode.textContent = modeMap[play_mode] || modeMap.sequence;
+    el.mainVideo.loop = play_mode === "loop";
+
+    // Volume
+    el.mainVideo.volume = Number(volume ?? 0.9);
+    el.mainVideo.muted = Boolean(muted);
+    el.volumeSlider.value = muted ? 0 : Number(volume ?? 0.9);
+    el.btnMute.textContent = muted || Number(volume) === 0 ? "🔇" : "🔊";
+
+    // Fit & Scale UI
+    const fitMode = state.preferences.fit_mode || "contain";
+    const scaleVal = Math.max(0.5, Math.min(2.0, Number(state.preferences.video_scale ?? 1.0)));
+    const fitShortMap = { contain: "自适应", cover: "铺满", fill: "拉伸", original: "原始" };
+    const fitFullMap = { contain: "📐 自适应", cover: "⛶ 铺满窗口", fill: "↔ 拉伸铺满", original: "🎞 原始尺寸" };
+    el.sideFitLabel.textContent = fitShortMap[fitMode] || "自适应";
+    updateStretchUI();
+    document.querySelectorAll(".fit-opt-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.fit === fitMode);
+    });
+    el.videoScaleSlider.value = String(scaleVal);
+    el.scaleValueLabel.textContent = `${Math.round(scaleVal * 100)}%`;
+
+    updateRotationUI();
+    if (state.playerOpen) {
+      updateVideoViewport();
+    }
+  }
+
+  function updateStretchUI() {
+    const sx = Math.max(0.4, Math.min(2.5, Number(state.currentStretch?.x ?? 1.0)));
+    const sy = Math.max(0.4, Math.min(2.5, Number(state.currentStretch?.y ?? 1.0)));
+    if (el.videoStretchX) el.videoStretchX.value = String(sx);
+    if (el.videoStretchY) el.videoStretchY.value = String(sy);
+    if (el.stretchXLabel) el.stretchXLabel.textContent = `${Math.round(sx * 100)}%`;
+    if (el.stretchYLabel) el.stretchYLabel.textContent = `${Math.round(sy * 100)}%`;
+
+    const fitMode = state.preferences.fit_mode || "contain";
+    const scaleVal = Math.max(0.5, Math.min(2.0, Number(state.preferences.video_scale ?? 1.0)));
+    const fitFullMap = { contain: "📐 自适应", cover: "⛶ 铺满窗口", fill: "↔ 拉伸铺满", original: "🎞 原始尺寸" };
+    const isStretched = Math.abs(sx - 1.0) >= 0.01 || Math.abs(sy - 1.0) >= 0.01;
+    let label = fitFullMap[fitMode] || "📐 自适应";
+    if (scaleVal !== 1.0) label += ` ${Math.round(scaleVal * 100)}%`;
+    if (isStretched) label += ` (${Math.round(sx * 100)}:${Math.round(sy * 100)})`;
+    if (el.btnCtrlFit) {
+      el.btnCtrlFit.textContent = label;
+      el.btnCtrlFit.classList.toggle("active", isStretched || scaleVal !== 1.0 || fitMode !== "contain");
+    }
+    const sideFitBtn = $("btn-side-fit");
+    if (sideFitBtn) {
+      sideFitBtn.classList.toggle("active", isStretched);
+    }
+  }
+
+  function updateRotationUI() {
+    const rot = state.currentRotation || 0;
+    el.sideRotateBadge.textContent = `${rot}°`;
+    el.btnCtrlRotate.textContent = `🔄 ${rot}°`;
+    el.btnCtrlRotate.classList.toggle("active", rot !== 0);
+    $("btn-side-rotate").classList.toggle("active", rot !== 0);
+    document.querySelectorAll(".rotate-opt-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.rot) === rot);
+    });
+  }
+
+  function updateVideoViewport() {
+    if (!state.playerOpen) return;
+    const cw = el.videoContainer.clientWidth;
+    const ch = el.videoContainer.clientHeight;
+    if (!cw || !ch) return;
+
+    const rot = ((state.currentRotation || 0) % 360 + 360) % 360;
+    const isRightAngle = rot === 90 || rot === 270;
+
+    let vw = el.mainVideo.videoWidth || (state.currentVideo && state.currentVideo.width) || 16;
+    let vh = el.mainVideo.videoHeight || (state.currentVideo && state.currentVideo.height) || 9;
+    if (vw <= 0 || vh <= 0) {
+      vw = 16;
+      vh = 9;
+    }
+
+    const sx = Math.max(0.4, Math.min(2.5, Number(state.currentStretch?.x ?? 1.0)));
+    const sy = Math.max(0.4, Math.min(2.5, Number(state.currentStretch?.y ?? 1.0)));
+    const vwS = vw * sx;
+    const vhS = vh * sy;
+
+    const effW = isRightAngle ? vhS : vwS;
+    const effH = isRightAngle ? vwS : vhS;
+
+    const fitMode = state.preferences.fit_mode || "contain";
+    const scale = Math.max(0.5, Math.min(2.0, Number(state.preferences.video_scale ?? 1.0)));
+
+    let targetW = cw;
+    let targetH = ch;
+    let objectFit = "fill";
+
+    if (fitMode === "fill") {
+      targetW = (isRightAngle ? ch : cw) * scale;
+      targetH = (isRightAngle ? cw : ch) * scale;
+      objectFit = "fill";
+    } else if (fitMode === "cover") {
+      const ratio = Math.max(cw / effW, ch / effH) * scale;
+      targetW = vwS * ratio;
+      targetH = vhS * ratio;
+      objectFit = "fill";
+    } else if (fitMode === "original") {
+      const ratio = scale;
+      targetW = vwS * ratio;
+      targetH = vhS * ratio;
+      objectFit = "fill";
+    } else {
+      // contain: optimal adaptive fit inside current window without cropping
+      const ratio = Math.min(cw / effW, ch / effH) * scale;
+      targetW = vwS * ratio;
+      targetH = vhS * ratio;
+      objectFit = "fill";
+    }
+
+    el.mainVideo.style.width = `${Math.round(targetW)}px`;
+    el.mainVideo.style.height = `${Math.round(targetH)}px`;
+    el.mainVideo.style.objectFit = objectFit;
+    el.mainVideo.style.transform = `rotate(${rot}deg)`;
+  }
+
+  async function setVideoStretch(sxRaw, syRaw, persist = true) {
+    const sx = Math.round(Math.max(0.4, Math.min(2.5, Number(sxRaw) || 1.0)) * 100) / 100;
+    const sy = Math.round(Math.max(0.4, Math.min(2.5, Number(syRaw) || 1.0)) * 100) / 100;
+    state.currentStretch = { x: sx, y: sy };
+    if (state.currentVideo) {
+      const vid = state.currentVideo.id;
+      if (Math.abs(sx - 1.0) < 0.005 && Math.abs(sy - 1.0) < 0.005) {
+        delete state.videoStretches[vid];
+      } else {
+        state.videoStretches[vid] = { x: sx, y: sy };
+      }
+      updateStretchUI();
+      updateVideoViewport();
+      if (persist) {
+        try {
+          await api(`/api/video/${vid}/stretch`, {
+            method: "PATCH",
+            body: JSON.stringify({ x: sx, y: sy }),
+          });
+        } catch (_) {}
+      }
+    } else {
+      updateStretchUI();
+      updateVideoViewport();
+    }
+  }
+
+  async function setVideoRotation(rot) {
+    const cleanRot = ((Number(rot) || 0) % 360 + 360) % 360;
+    state.currentRotation = cleanRot;
+    if (state.currentVideo) {
+      const vid = state.currentVideo.id;
+      if (cleanRot === 0) {
+        delete state.videoRotations[vid];
+      } else {
+        state.videoRotations[vid] = cleanRot;
+      }
+      updateRotationUI();
+      updateVideoViewport();
+      try {
+        await api(`/api/video/${vid}/rotation`, {
+          method: "PATCH",
+          body: JSON.stringify({ rotation: cleanRot }),
+        });
+      } catch (_) {}
+    } else {
+      updateRotationUI();
+      updateVideoViewport();
+    }
+  }
+
+  let draggingBoxId = null;
+
+  async function persistBoxOrder(orderedIds) {
+    try {
+      const res = await api("/api/boxes/reorder", {
+        method: "PUT",
+        body: JSON.stringify({ ordered_ids: orderedIds }),
+      });
+      // Preserve summary stats already loaded on state.boxes
+      const byId = new Map(state.boxes.map((b) => [b.id, b]));
+      state.boxes = (res.boxes || []).map((b) => ({ ...(byId.get(b.id) || {}), ...b }));
+      renderSidebar();
+      renderOverview();
+      if (state.playerOpen && state.drawerOpen) {
+        renderDrawerTabs();
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  async function reorderBoxesRelative(sourceId, targetId, placeAfter) {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const ids = state.boxes.map((b) => b.id).filter((id) => id !== sourceId);
+    let targetIdx = ids.indexOf(targetId);
+    if (targetIdx < 0) return;
+    if (placeAfter) targetIdx += 1;
+    ids.splice(targetIdx, 0, sourceId);
+    await persistBoxOrder(ids);
+  }
+
+  async function togglePinBox(box) {
+    try {
+      const res = await api(`/api/boxes/${box.id}/pin`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      const updated = res.box;
+      await loadInitialState();
+      toast(updated.pinned ? `已置顶收纳箱: ${updated.name}` : `已取消置顶: ${updated.name}`);
+      if (state.playerOpen && state.drawerOpen) {
+        renderDrawerTabs();
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  async function moveBoxStep(boxId, delta) {
+    const idx = state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) return;
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= state.boxes.length) return;
+    const ids = state.boxes.map((b) => b.id);
+    [ids[idx], ids[nextIdx]] = [ids[nextIdx], ids[idx]];
+    await persistBoxOrder(ids);
+  }
+
+  async function toggleBoxRandom(box) {
+    try {
+      const res = await api(`/api/boxes/${box.id}/random`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      const updated = res.box;
+      const ref = state.boxes.find((b) => b.id === box.id);
+      if (ref) ref.include_in_random = Boolean(updated.include_in_random);
+      renderSidebar();
+      toast(
+        updated.include_in_random
+          ? `已将“${updated.name}”加入随机刷`
+          : `已将“${updated.name}”移出随机刷`
+      );
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  async function startRandomFeed() {
+    try {
+      const data = await api("/api/random-feed");
+      const pool = shuffleCopy(data.videos || []);
+      if (!pool.length) {
+        toast("当前参与随机刷的收纳箱内没有可播放的视频");
+        return;
+      }
+      state.randomFeedMode = true;
+      openPlayer(pool[0].box_id, pool, 0, true);
+      toast(`已进入随机刷模式（共 ${data.included_box_count} 个收纳箱 · ${pool.length} 个视频）`);
+    } catch (err) {
+      toast(`随机刷启动失败: ${err.message}`);
+    }
+  }
+
+  function renderSidebar() {
+    const visibleBoxes = getVisibleBoxes();
+    el.totalBoxesBadge.textContent = String(visibleBoxes.length);
+    const randomIncluded = visibleBoxes.filter((b) => b.include_in_random !== false).length;
+    el.randomPoolBadge.textContent = `${randomIncluded}/${visibleBoxes.length}`;
+    if (el.favoritesBadge) {
+      el.favoritesBadge.textContent = String(state.favoritesCount || 0);
+    }
+    el.navOverview.classList.toggle("active", state.activeView === "overview");
+    if (el.navFavorites) {
+      el.navFavorites.classList.toggle("active", state.activeView === "favorites");
+    }
+    el.navGlobalSearch.classList.toggle("active", state.activeView === "global-search");
+    el.sidebarBoxList.innerHTML = "";
+
+    visibleBoxes.forEach((box) => {
+      const item = document.createElement("div");
+      const isActive = state.activeView === "box-grid" && state.currentBoxId === box.id;
+      const inRandom = box.include_in_random !== false;
+      item.className = `sidebar-box-item ${isActive ? "active" : ""} ${box.pinned ? "pinned" : ""}`;
+      item.title = box.is_temp
+        ? `${box.name}（临时）\n${box.path}`
+        : `${box.name}\n${box.path}\n随机刷: ${inRandom ? "已加入" : "已移出"}\n（右键可置顶/移出随机刷/删除，拖拽可调整顺序）`;
+      item.draggable = !box.is_temp;
+      item.dataset.boxId = box.id;
+
+      const icon = document.createElement("span");
+      icon.textContent = box.is_temp ? "📂" : (box.exists ? (box.pinned ? "📌" : "📁") : "⚠️");
+
+      const name = document.createElement("span");
+      name.className = "sidebar-box-name";
+      name.textContent = box.is_temp ? `${box.name}（临时）` : box.name;
+
+      const count = document.createElement("span");
+      count.className = "sidebar-box-count";
+      count.textContent = box.video_count;
+
+      const playBtn = document.createElement("button");
+      playBtn.className = "sidebar-box-play";
+      playBtn.title = "直接进入短视频播放";
+      playBtn.textContent = "▶";
+      playBtn.onclick = (e) => {
+        e.stopPropagation();
+        openBoxAndPlay(box.id);
+      };
+
+      item.append(icon, name);
+      if (!box.is_temp && !inRandom) {
+        const noRnd = document.createElement("span");
+        noRnd.className = "no-random-tag";
+        noRnd.textContent = "未抽";
+        noRnd.title = "该收纳箱已移出随机刷";
+        item.appendChild(noRnd);
+      }
+      item.append(count, playBtn);
+      item.onclick = () => openBoxGrid(box.id);
+      if (!box.is_temp) {
+        item.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openBoxContextMenu(box, e.clientX, e.clientY);
+        });
+      }
+
+      item.addEventListener("dragstart", (e) => {
+        draggingBoxId = box.id;
+        item.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", box.id);
+      });
+      item.addEventListener("dragend", () => {
+        draggingBoxId = null;
+        el.sidebarBoxList.querySelectorAll(".sidebar-box-item").forEach((n) => {
+          n.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+        });
+      });
+      item.addEventListener("dragover", (e) => {
+        if (!draggingBoxId || draggingBoxId === box.id) return;
+        e.preventDefault();
+        const rect = item.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        item.classList.toggle("drag-over-top", !after);
+        item.classList.toggle("drag-over-bottom", after);
+      });
+      item.addEventListener("dragleave", () => {
+        item.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+      item.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const rect = item.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        item.classList.remove("drag-over-top", "drag-over-bottom");
+        if (draggingBoxId && draggingBoxId !== box.id) {
+          reorderBoxesRelative(draggingBoxId, box.id, after);
+        }
+      });
+
+      el.sidebarBoxList.appendChild(item);
+    });
+  }
+
+  function showView(viewName) {
+    state.activeView = viewName;
+    el.viewOverview.classList.toggle("active", viewName === "overview");
+    el.viewBoxGrid.classList.toggle("active", viewName === "box-grid");
+    el.viewGlobalSearch.classList.toggle("active", viewName === "global-search");
+    if (el.viewFavorites) {
+      el.viewFavorites.classList.toggle("active", viewName === "favorites");
+    }
+    renderSidebar();
+  }
+
+  // ========================================================
+  // Overview View (Progressive Chunked Rendering)
+  // ========================================================
+  let overviewObserver = null;
+
+  function _createOverviewBoxCard(box) {
+    const card = document.createElement("div");
+    card.className = "box-card";
+    card.draggable = !box.is_temp;
+    card.dataset.boxId = box.id;
+
+    if (!box.is_temp) {
+      card.addEventListener("dragstart", (e) => {
+        draggingBoxId = box.id;
+        card.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", box.id);
+      });
+      card.addEventListener("dragend", () => {
+        draggingBoxId = null;
+        el.overviewGrid.querySelectorAll(".box-card").forEach((c) => c.classList.remove("dragging", "drag-over"));
+      });
+      card.addEventListener("dragover", (e) => {
+        if (!draggingBoxId || draggingBoxId === box.id) return;
+        e.preventDefault();
+        card.classList.add("drag-over");
+      });
+      card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        card.classList.remove("drag-over");
+        if (draggingBoxId && draggingBoxId !== box.id) {
+          const rect = card.getBoundingClientRect();
+          const after = e.clientX > rect.left + rect.width / 2;
+          reorderBoxesRelative(draggingBoxId, box.id, after);
+        }
+      });
+      card.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openBoxContextMenu(box, e.clientX, e.clientY);
+      });
+    }
+
+    const collage = document.createElement("div");
+    const thumbs = box.preview_thumbs || [];
+    collage.className = `box-collage ${thumbs.length === 1 ? "single" : ""}`;
+    collage.onclick = () => openBoxGrid(box.id);
+
+    if (thumbs.length === 0) {
+      collage.innerHTML = `<div class="box-collage-empty"><div>${box.exists ? "🎬" : "⚠️"}</div><span>${box.exists ? "暂无视频" : "文件夹不可访问"}</span></div>`;
+    } else {
+      const showList = thumbs.slice(0, 4);
+      showList.forEach((url) => {
+        const img = document.createElement("img");
+        img.src = getThumbUrl(url);
+        img.loading = "lazy";
+        img.decoding = "async";
+        collage.appendChild(img);
+      });
+    }
+
+    const overlay = document.createElement("div");
+    overlay.className = "box-collage-overlay";
+
+    const pill = document.createElement("span");
+    pill.className = "box-count-pill";
+    pill.textContent = `${box.pinned ? "📌 " : ""}${box.video_count} 个视频 · ${formatBytes(box.total_size)}`;
+
+    const playBtn = document.createElement("button");
+    playBtn.className = "box-quick-play";
+    playBtn.textContent = "▶ 刷视频";
+    playBtn.onclick = (e) => {
+      e.stopPropagation();
+      openBoxAndPlay(box.id);
+    };
+
+    overlay.append(pill, playBtn);
+    collage.appendChild(overlay);
+
+    const body = document.createElement("div");
+    body.className = "box-card-body";
+
+    const title = document.createElement("div");
+    title.className = "box-card-title";
+    title.textContent = `${box.pinned ? "📌 " : ""}${box.name}`;
+    title.onclick = () => openBoxGrid(box.id);
+
+    const path = document.createElement("div");
+    path.className = "box-card-path";
+    path.textContent = box.path;
+    path.title = `${box.path}\n（右键点击卡片可置顶 / 打开目录 / 重命名 / 删除）`;
+
+    body.append(title, path);
+    card.append(collage, body);
+    return card;
+  }
+
+  function renderOverview() {
+    if (overviewObserver) {
+      overviewObserver.disconnect();
+      overviewObserver = null;
+    }
+    el.overviewGrid.innerHTML = "";
+    const visibleBoxes = getVisibleBoxes();
+    const hasBoxes = visibleBoxes.length > 0;
+    el.overviewEmpty.classList.toggle("hidden", hasBoxes);
+    el.overviewGrid.classList.toggle("hidden", !hasBoxes);
+    if (!hasBoxes) return;
+
+    const total = visibleBoxes.length;
+    const BATCH = 16;
+    let rendered = 0;
+
+    const appendBatch = (targetEnd) => {
+      const end = Math.min(total, targetEnd);
+      if (rendered >= end) return;
+      const sentinel = el.overviewGrid.querySelector(".overview-sentinel");
+      const frag = document.createDocumentFragment();
+      for (let i = rendered; i < end; i++) {
+        frag.appendChild(_createOverviewBoxCard(visibleBoxes[i]));
+      }
+      rendered = end;
+      if (sentinel) {
+        el.overviewGrid.insertBefore(frag, sentinel);
+        if (rendered >= total) sentinel.remove();
+      } else {
+        el.overviewGrid.appendChild(frag);
+      }
+    };
+
+    appendBatch(BATCH);
+
+    if (rendered < total) {
+      const sentinel = document.createElement("div");
+      sentinel.className = "overview-sentinel";
+      sentinel.style.gridColumn = "1 / -1";
+      sentinel.style.height = "28px";
+      el.overviewGrid.appendChild(sentinel);
+
+      overviewObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            appendBatch(rendered + BATCH);
+          }
+        },
+        { root: el.viewOverview, rootMargin: "400px" }
+      );
+      overviewObserver.observe(sentinel);
+    }
+  }
+
+  // ========================================================
+  // Box Detail Grid View (Image 1)
+  // ========================================================
+  async function openBoxGrid(boxId) {
+    state.currentBoxId = boxId;
+    state.searchQuery = "";
+    el.gridSearchInput.value = "";
+    el.gridSearchClear.classList.add("hidden");
+    showView("box-grid");
+    await fetchAndRenderBoxGrid(boxId);
+  }
+
+  async function _getBoxDataCached(boxId, forceRefresh = false) {
+    if (!forceRefresh && state.boxCache[boxId]) {
+      return state.boxCache[boxId];
+    }
+    const data = await api(`/api/boxes/${boxId}/videos${forceRefresh ? "?refresh=1" : ""}`);
+    state.boxCache[boxId] = data;
+    return data;
+  }
+
+  async function openBoxAndPlay(boxId) {
+    if (state.tempBox && boxId === state.tempBox.id) {
+      const videos = sortVideoList(state.tempBox.videos || [], state.preferences.sort_by, state.preferences.sort_order);
+      if (!videos.length) {
+        toast("当前文件夹没有可播放的视频");
+        return;
+      }
+      openPlayer(boxId, videos, 0, { externalSession: true });
+      return;
+    }
+    try {
+      const data = await _getBoxDataCached(boxId, false);
+      const videos = sortVideoList(data.videos || [], state.preferences.sort_by, state.preferences.sort_order);
+      if (!videos.length) {
+        toast("该收纳箱内没有可播放的视频");
+        openBoxGrid(boxId);
+        return;
+      }
+      openPlayer(boxId, videos, 0);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  async function fetchAndRenderBoxGrid(boxId, forceRefresh = false) {
+    if (state.tempBox && boxId === state.tempBox.id) {
+      if (forceRefresh) {
+        state.thumbBust = Date.now();
+      }
+      state.currentBoxData = {
+        box: state.tempBox,
+        videos: state.tempBox.videos || [],
+        exists: true,
+        video_count: (state.tempBox.videos || []).length,
+        total_size: state.tempBox.total_size || 0,
+      };
+      state.gridVideosRaw = state.tempBox.videos || [];
+      el.boxGridTitle.textContent = `📂 ${state.tempBox.name}（临时）`;
+      el.boxGridPath.textContent = `${state.tempBox.path}  ·  当前外部打开文件夹（关闭程序后消失）`;
+      el.boxGridStats.textContent = `${state.gridVideosRaw.length} 个视频 · ${formatBytes(state.tempBox.total_size || 0)}`;
+      applyGridSortAndFilter();
+      if (forceRefresh && state.playerOpen && state.drawerOpen && state.drawerMode === "boxes" && state.drawerBoxId === boxId) {
+        await loadDrawerBox(boxId);
+      }
+      return;
+    }
+    try {
+      if (forceRefresh) {
+        state.thumbBust = Date.now();
+      }
+      const data = await _getBoxDataCached(boxId, forceRefresh);
+      state.currentBoxData = data;
+      state.gridVideosRaw = data.videos || [];
+      el.boxGridTitle.textContent = data.box.name;
+      el.boxGridPath.textContent = data.box.is_relative
+        ? `${data.box.path}  ·  相对关联: ${data.box.portable_path}`
+        : data.box.path;
+      el.boxGridStats.textContent = `${data.video_count} 个视频 · ${formatBytes(data.total_size)}`;
+
+      // Sync summary back to overview cache
+      const boxRef = state.boxes.find((b) => b.id === boxId);
+      if (boxRef) {
+        boxRef.video_count = data.video_count;
+        boxRef.total_size = data.total_size;
+        boxRef.exists = data.exists;
+        if (forceRefresh) {
+          const sortedPreview = sortVideoList(data.videos || [], "name", "asc");
+          boxRef.preview_thumbs = sortedPreview.slice(0, 4).map((v) => v.thumb_url);
+          renderOverview();
+        }
+      }
+
+      applyGridSortAndFilter();
+      if (forceRefresh && state.playerOpen && state.drawerOpen && state.drawerMode === "boxes" && state.drawerBoxId === boxId) {
+        await loadDrawerBox(boxId);
+      }
+      probeBoxMetadataInBackground(boxId);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function applyGridSortAndFilter() {
+    const { sort_by, sort_order } = state.preferences;
+    const q = state.searchQuery.trim().toLowerCase();
+    let list = state.gridVideosRaw;
+    if (q) {
+      list = list.filter(
+        (v) => (v.name || "").toLowerCase().includes(q) || v.filename.toLowerCase().includes(q)
+      );
+    }
+    state.gridVideosSorted = sortVideoList(list, sort_by, sort_order);
+    renderVideoGrid();
+  }
+
+  const gridObservers = new WeakMap();
+
+  function _createVideoCardElement(video, idx, defaultBoxName, onPlayItem) {
+    const card = document.createElement("div");
+    card.className = "video-card";
+    card.dataset.videoId = video.id;
+
+    const thumbWrap = document.createElement("div");
+    thumbWrap.className = "video-thumb-wrap";
+
+    const img = document.createElement("img");
+    img.className = "video-thumb-img";
+    img.src = getThumbUrl(video);
+    img.loading = "lazy";
+    img.alt = video.name;
+
+    const grad = document.createElement("div");
+    grad.className = "video-thumb-gradient";
+
+    const leftBadge = document.createElement("div");
+    leftBadge.className = "thumb-badge-left";
+    leftBadge.textContent = `${video.ext} · ${formatBytes(video.size)}`;
+
+    const rightBadge = document.createElement("div");
+    rightBadge.className = "thumb-badge-right";
+    rightBadge.textContent = formatDuration(video.duration);
+
+    const editBtn = document.createElement("button");
+    editBtn.className = "video-card-edit-btn";
+    editBtn.title = "重命名视频";
+    editBtn.textContent = "✏️";
+    editBtn.onclick = (e) => {
+      e.stopPropagation();
+      openRenameVideoModal(video);
+    };
+
+    thumbWrap.append(img, grad, leftBadge, rightBadge, editBtn);
+    if (video.is_favorite) {
+      const favBadge = document.createElement("div");
+      favBadge.className = "thumb-badge-fav";
+      favBadge.textContent = "⭐";
+      favBadge.title = "已收藏";
+      thumbWrap.appendChild(favBadge);
+    }
+
+    // Hover preview for videos (works in BOTH Cover Mode and normal mode; audio respects hover_sound setting)
+    let hoverTimer = null;
+    let hoverCancelled = false;
+    let previewVideo = null;
+    let previewHls = null;
+
+    const cleanupPreview = () => {
+      hoverCancelled = true;
+      if (hoverTimer) {
+        clearTimeout(hoverTimer);
+        hoverTimer = null;
+      }
+      if (previewHls) {
+        try { previewHls.destroy(); } catch (_) {}
+        previewHls = null;
+      }
+      if (previewVideo) {
+        previewVideo.pause();
+        previewVideo.removeAttribute("src");
+        previewVideo.load();
+        previewVideo.remove();
+        previewVideo = null;
+      }
+    };
+
+    const startHoverPlay = (vidEl) => {
+      vidEl.play().catch(() => {
+        if (!hoverCancelled && vidEl && !vidEl.muted) {
+          vidEl.muted = true;
+          vidEl.play().catch(() => {});
+        }
+      });
+    };
+
+    thumbWrap.addEventListener("mouseenter", () => {
+      hoverCancelled = false;
+      hoverTimer = setTimeout(async () => {
+        if (hoverCancelled) return;
+        const vid = document.createElement("video");
+        vid.className = "video-hover-preview";
+        vid.muted = !Boolean(state.preferences.hover_sound);
+        vid.volume = Number(state.preferences.volume ?? 0.9);
+        vid.autoplay = true;
+        vid.loop = true;
+        vid.playsInline = true;
+        previewVideo = vid;
+        thumbWrap.insertBefore(vid, grad);
+
+        if (video.direct_play) {
+          vid.src = `/api/video/${video.id}/raw`;
+          startHoverPlay(vid);
+          return;
+        }
+
+        try {
+          const info = await api(`/api/video/${video.id}/stream-info`);
+          if (hoverCancelled || previewVideo !== vid) return;
+          Object.assign(video, info);
+          if (info.direct_play) {
+            vid.src = info.raw_url;
+            startHoverPlay(vid);
+          } else if (window.Hls && window.Hls.isSupported()) {
+            const hls = new window.Hls({ maxBufferLength: 10, enableWorker: true });
+            previewHls = hls;
+            hls.loadSource(info.hls_url);
+            hls.attachMedia(vid);
+            hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+              if (!hoverCancelled && previewVideo === vid) startHoverPlay(vid);
+            });
+          } else if (vid.canPlayType("application/vnd.apple.mpegurl")) {
+            vid.src = info.hls_url;
+            startHoverPlay(vid);
+          } else {
+            vid.src = info.raw_url;
+            startHoverPlay(vid);
+          }
+        } catch (_) {
+          if (!hoverCancelled && previewVideo === vid) {
+            cleanupPreview();
+          }
+        }
+      }, 360);
+    });
+    thumbWrap.addEventListener("mouseleave", cleanupPreview);
+
+    const title = document.createElement("div");
+    title.className = "video-card-title";
+    title.textContent = video.name;
+    title.title = video.has_alias ? `${video.name}\n原文件名: ${video.filename}` : video.filename;
+
+    const meta = document.createElement("div");
+    meta.className = "video-card-meta";
+    const boxLabel = video.box_name || defaultBoxName || getBoxName(video.box_id);
+    const metaParts = [`@${boxLabel}`, formatDate(video.mtime)];
+    if ((video.likes || 0) > 0) metaParts.push(`❤️ ${video.likes}`);
+    if ((video.comment_count || 0) > 0) metaParts.push(`💬 ${video.comment_count}`);
+    meta.textContent = metaParts.join(" · ");
+
+    card.append(thumbWrap, title, meta);
+    card.onclick = () => onPlayItem(idx);
+    card.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openVideoContextMenu(video, () => onPlayItem(idx), e.clientX, e.clientY);
+    });
+    return card;
+  }
+
+  function renderVideoCardList(container, videos, defaultBoxName, onPlayItem) {
+    const prevObs = gridObservers.get(container);
+    if (prevObs) {
+      prevObs.disconnect();
+      gridObservers.delete(container);
+    }
+    container.innerHTML = "";
+    const total = videos.length;
+    if (!total) return;
+
+    const BATCH = 48;
+    let rendered = 0;
+
+    const appendBatch = (targetEnd) => {
+      const end = Math.min(total, targetEnd);
+      if (rendered >= end) return;
+      const sentinel = container.querySelector(".grid-sentinel");
+      const frag = document.createDocumentFragment();
+      for (let i = rendered; i < end; i++) {
+        frag.appendChild(_createVideoCardElement(videos[i], i, defaultBoxName, onPlayItem));
+      }
+      rendered = end;
+      if (sentinel) {
+        container.insertBefore(frag, sentinel);
+        if (rendered >= total) {
+          sentinel.remove();
+          const obs = gridObservers.get(container);
+          if (obs) {
+            obs.disconnect();
+            gridObservers.delete(container);
+          }
+        }
+      } else {
+        container.appendChild(frag);
+      }
+    };
+
+    appendBatch(BATCH);
+
+    if (rendered < total) {
+      const sentinel = document.createElement("div");
+      sentinel.className = "grid-sentinel";
+      sentinel.style.gridColumn = "1 / -1";
+      sentinel.style.height = "24px";
+      container.appendChild(sentinel);
+
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            appendBatch(rendered + BATCH);
+          }
+        },
+        { root: container.closest(".view") || null, rootMargin: "420px" }
+      );
+      obs.observe(sentinel);
+      gridObservers.set(container, obs);
+    }
+  }
+
+  function renderVideoGrid() {
+    const videos = state.gridVideosSorted;
+    const isEmpty = videos.length === 0;
+    el.boxGridEmpty.classList.toggle("hidden", !isEmpty);
+    el.videoGrid.classList.toggle("hidden", isEmpty);
+    if (isEmpty && state.currentBoxData && !state.currentBoxData.exists) {
+      el.boxGridEmptyDesc.textContent = "文件夹路径当前不可访问，请检查磁盘或路径是否已移动。";
+    } else if (isEmpty && state.searchQuery.trim()) {
+      el.boxGridEmptyDesc.textContent = "没有匹配当前搜索关键词的视频。";
+    } else {
+      el.boxGridEmptyDesc.textContent = "支持 MP4、MKV、AVI、FLV、WMV、MOV、RMVB、TS 等任意视频格式。";
+    }
+
+    const boxName = state.currentBoxData ? state.currentBoxData.box.name : "";
+    renderVideoCardList(el.videoGrid, videos, boxName, (idx) => {
+      openPlayer(state.currentBoxId, videos, idx);
+    });
+  }
+
+  // ========================================================
+  // Global Search View
+  // ========================================================
+  function openGlobalSearchView(initialQuery = null) {
+    if (initialQuery !== null) {
+      state.globalQuery = initialQuery;
+      el.globalSearchInput.value = initialQuery;
+      el.sidebarGlobalSearch.value = initialQuery;
+      el.overviewGlobalSearch.value = initialQuery;
+    }
+    const q = state.globalQuery.trim();
+    el.globalSearchClear.classList.toggle("hidden", !q);
+    el.sidebarGlobalSearchClear.classList.toggle("hidden", !q);
+    showView("global-search");
+    if (q) {
+      performGlobalSearch(q);
+    } else {
+      renderGlobalSearchGrid();
+    }
+  }
+
+  async function performGlobalSearch(query) {
+    const clean = query.trim();
+    state.globalQuery = clean;
+    el.globalSearchClear.classList.toggle("hidden", !clean);
+    el.sidebarGlobalSearchClear.classList.toggle("hidden", !clean);
+
+    if (!clean) {
+      state.globalSearchRaw = [];
+      state.globalSearchSorted = [];
+      state.globalSearchBoxes = [];
+      state.globalFilterBoxId = "all";
+      el.globalSearchBadge.classList.add("hidden");
+      renderGlobalSearchGrid();
+      return;
+    }
+
+    const token = ++state.globalSearchToken;
+    el.globalSearchStats.textContent = "正在搜索全部收纳箱...";
+    try {
+      const res = await api(`/api/search?q=${encodeURIComponent(clean)}`);
+      if (token !== state.globalSearchToken) return;
+      state.globalSearchRaw = res.videos || [];
+      state.globalSearchBoxes = res.boxes || [];
+      state.globalFilterBoxId = "all";
+      el.globalSearchBadge.textContent = String(res.total || 0);
+      el.globalSearchBadge.classList.remove("hidden");
+      renderGlobalSearchFilters();
+      renderGlobalSearchGrid();
+    } catch (err) {
+      if (token === state.globalSearchToken) {
+        toast(`全局搜索失败: ${err.message}`);
+      }
+    }
+  }
+
+  function renderGlobalSearchFilters() {
+    const wrap = el.globalSearchBoxFilters;
+    wrap.innerHTML = "";
+    if (!state.globalSearchBoxes.length) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+
+    const allBtn = document.createElement("button");
+    allBtn.className = `filter-chip ${state.globalFilterBoxId === "all" ? "active" : ""}`;
+    allBtn.textContent = `全部 (${state.globalSearchRaw.length})`;
+    allBtn.onclick = () => {
+      state.globalFilterBoxId = "all";
+      renderGlobalSearchFilters();
+      renderGlobalSearchGrid();
+    };
+    wrap.appendChild(allBtn);
+
+    state.globalSearchBoxes.forEach((b) => {
+      const btn = document.createElement("button");
+      btn.className = `filter-chip ${state.globalFilterBoxId === b.id ? "active" : ""}`;
+      btn.textContent = `📁 ${b.name} (${b.count})`;
+      btn.onclick = () => {
+        state.globalFilterBoxId = b.id;
+        renderGlobalSearchFilters();
+        renderGlobalSearchGrid();
+      };
+      wrap.appendChild(btn);
+    });
+  }
+
+  function renderGlobalSearchGrid() {
+    const q = state.globalQuery.trim();
+    if (!q) {
+      el.globalSearchStats.textContent = "请输入关键词搜索";
+      el.globalSearchBoxFilters.classList.add("hidden");
+      el.globalVideoGrid.classList.add("hidden");
+      el.globalSearchEmpty.classList.remove("hidden");
+      el.globalEmptyTitle.textContent = "输入关键词开始全局搜索";
+      el.globalEmptyDesc.textContent = "支持按文件名、子目录或收纳箱名称进行搜索，结果可直接进入短视频连播。";
+      return;
+    }
+
+    let filtered = state.globalSearchRaw;
+    if (state.globalFilterBoxId !== "all") {
+      filtered = filtered.filter((v) => v.box_id === state.globalFilterBoxId);
+    }
+
+    const { sort_by, sort_order } = state.preferences;
+    state.globalSearchSorted = sortVideoList(filtered, sort_by, sort_order);
+
+    const boxCount = state.globalSearchBoxes.length;
+    el.globalSearchStats.textContent = `共在 ${boxCount} 个收纳箱找到 ${state.globalSearchRaw.length} 个视频`;
+
+    const isEmpty = state.globalSearchSorted.length === 0;
+    el.globalSearchEmpty.classList.toggle("hidden", !isEmpty);
+    el.globalVideoGrid.classList.toggle("hidden", isEmpty);
+
+    if (isEmpty) {
+      el.globalEmptyTitle.textContent = `未找到包含“${q}”的视频`;
+      el.globalEmptyDesc.textContent = "请尝试更换关键词，或点击左侧刷新收纳箱后再搜索。";
+      return;
+    }
+
+    const list = state.globalSearchSorted;
+    renderVideoCardList(el.globalVideoGrid, list, "", (idx) => {
+      const target = list[idx];
+      openPlayer(target ? target.box_id : null, list, idx);
+    });
+  }
+
+  // ========================================================
+  // Favorites View & Social Sync Helpers
+  // ========================================================
+  function syncVideoSocialData(videoId, patch) {
+    const applyPatch = (v) => {
+      if (v && v.id === videoId) Object.assign(v, patch);
+    };
+    state.gridVideosRaw.forEach(applyPatch);
+    state.gridVideosSorted.forEach(applyPatch);
+    state.globalSearchRaw.forEach(applyPatch);
+    state.globalSearchSorted.forEach(applyPatch);
+    state.favoritesRaw.forEach(applyPatch);
+    state.favoritesSorted.forEach(applyPatch);
+    state.queue.forEach(applyPatch);
+    state.drawerVideos.forEach(applyPatch);
+    Object.values(state.boxCache).forEach((cached) => {
+      if (cached && Array.isArray(cached.videos)) {
+        cached.videos.forEach(applyPatch);
+      }
+    });
+    if (state.currentVideo && state.currentVideo.id === videoId) {
+      Object.assign(state.currentVideo, patch);
+      updatePlayerSocialUI();
+    }
+
+    // Patch visible cards in DOM
+    document.querySelectorAll(`.video-card[data-video-id="${videoId}"]`).forEach((card) => {
+      const ref =
+        state.gridVideosSorted.find((v) => v.id === videoId) ||
+        state.globalSearchSorted.find((v) => v.id === videoId) ||
+        state.favoritesSorted.find((v) => v.id === videoId);
+      if (!ref) return;
+      const thumbWrap = card.querySelector(".video-thumb-wrap");
+      if (thumbWrap) {
+        let favBadge = thumbWrap.querySelector(".thumb-badge-fav");
+        if (ref.is_favorite && !favBadge) {
+          favBadge = document.createElement("div");
+          favBadge.className = "thumb-badge-fav";
+          favBadge.textContent = "⭐";
+          favBadge.title = "已收藏";
+          thumbWrap.appendChild(favBadge);
+        } else if (!ref.is_favorite && favBadge) {
+          favBadge.remove();
+        }
+      }
+      const meta = card.querySelector(".video-card-meta");
+      if (meta) {
+        const boxLabel = ref.box_name || getBoxName(ref.box_id);
+        const metaParts = [`@${boxLabel}`, formatDate(ref.mtime)];
+        if ((ref.likes || 0) > 0) metaParts.push(`❤️ ${ref.likes}`);
+        if ((ref.comment_count || 0) > 0) metaParts.push(`💬 ${ref.comment_count}`);
+        meta.textContent = metaParts.join(" · ");
+      }
+    });
+  }
+
+  async function openFavoritesView() {
+    showView("favorites");
+    await fetchAndRenderFavorites();
+  }
+
+  async function fetchAndRenderFavorites(forceRefresh = false) {
+    el.favoritesStats.textContent = "正在加载收藏夹...";
+    try {
+      if (forceRefresh) {
+        state.thumbBust = Date.now();
+      }
+      const res = await api(`/api/favorites${forceRefresh ? "?refresh=1" : ""}`);
+      state.favoritesRaw = res.videos || [];
+      state.favoritesCount = res.count || state.favoritesRaw.length;
+      renderSidebar();
+      renderFavoritesGrid();
+    } catch (err) {
+      toast(`加载收藏夹失败: ${err.message}`);
+    }
+  }
+
+  function renderFavoritesGrid() {
+    const q = state.favoritesSearch.trim().toLowerCase();
+    let list = state.favoritesRaw;
+    if (q) {
+      list = list.filter(
+        (v) =>
+          (v.name || "").toLowerCase().includes(q) ||
+          (v.filename || "").toLowerCase().includes(q) ||
+          (v.box_name || "").toLowerCase().includes(q)
+      );
+    }
+    const { sort_by, sort_order } = state.preferences;
+    state.favoritesSorted = sortVideoList(list, sort_by, sort_order);
+
+    const totalSize = state.favoritesRaw.reduce((acc, v) => acc + (v.size || 0), 0);
+    el.favoritesStats.textContent = `共收藏 ${state.favoritesRaw.length} 个视频 · ${formatBytes(totalSize)}`;
+
+    const isEmpty = state.favoritesSorted.length === 0;
+    el.favoritesEmpty.classList.toggle("hidden", !isEmpty);
+    el.favoritesVideoGrid.classList.toggle("hidden", isEmpty);
+
+    if (isEmpty) return;
+    renderVideoCardList(el.favoritesVideoGrid, state.favoritesSorted, "", (idx) => {
+      const target = state.favoritesSorted[idx];
+      openPlayer(target ? target.box_id : null, state.favoritesSorted, idx);
+    });
+  }
+
+  async function probeBoxMetadataInBackground(boxId) {
+    const token = ++state.probeAbortId;
+    while (token === state.probeAbortId && state.currentBoxId === boxId) {
+      const hasMissing = state.gridVideosRaw.some((v) => v.duration === null || v.duration === undefined);
+      if (!hasMissing) break;
+      try {
+        const res = await api(`/api/boxes/${boxId}/probe`, {
+          method: "POST",
+          body: JSON.stringify({ limit: 24 }),
+        });
+        if (token !== state.probeAbortId || state.currentBoxId !== boxId) break;
+        const updated = res.updated || {};
+        const keys = Object.keys(updated);
+        if (!keys.length) break;
+
+        state.gridVideosRaw.forEach((v) => {
+          if (updated[v.id]) Object.assign(v, updated[v.id]);
+        });
+        state.gridVideosSorted.forEach((v) => {
+          if (updated[v.id]) {
+            Object.assign(v, updated[v.id]);
+            const card = el.videoGrid.querySelector(`.video-card[data-video-id="${v.id}"] .thumb-badge-right`);
+            if (card) card.textContent = formatDuration(v.duration);
+          }
+        });
+        if (state.preferences.sort_by === "duration") {
+          applyGridSortAndFilter();
+        }
+        if (!res.remaining) break;
+      } catch (_) {
+        break;
+      }
+    }
+  }
+
+  // ========================================================
+  // Immersive Short-Video Player (Image 2 & Image 3)
+  // ========================================================
+  function openPlayer(boxId, videos, startIndex, optsOrRandom = false) {
+    const opts = typeof optsOrRandom === "boolean" ? { isRandomFeed: optsOrRandom } : (optsOrRandom || {});
+    state.playerOpen = true;
+    state.randomFeedMode = Boolean(opts.isRandomFeed);
+    const isTemp = Boolean(opts.externalSession) || Boolean(state.tempBox && boxId === state.tempBox.id);
+    state.externalSession = isTemp;
+    if (!state.externalSession) {
+      state.tempBox = null;
+    }
+    state.playingBoxId = boxId;
+    state.queue = videos.slice();
+    state.currentIndex = Math.max(0, Math.min(startIndex, state.queue.length - 1));
+    if (state.randomFeedMode && state.queue[state.currentIndex]) {
+      state.randomHistory = [state.queue[state.currentIndex].id];
+      state.randomHistoryPos = 0;
+    } else {
+      state.randomHistory = [];
+      state.randomHistoryPos = -1;
+    }
+    el.playerOverlay.classList.remove("hidden");
+    playIndex(state.currentIndex);
+
+    // Prepare drawer box (closed by default when opened externally; otherwise restore user's remembered drawer state)
+    state.drawerOpen = opts.forceDrawerClosed ? false : Boolean(state.preferences.drawer_open);
+    el.playerDrawer.classList.toggle("hidden", !state.drawerOpen);
+    el.btnSideDrawer.classList.toggle("active", state.drawerOpen);
+    el.btnCtrlDrawer.classList.toggle("active", state.drawerOpen);
+    state.drawerBoxId = boxId;
+    if (state.drawerOpen) {
+      switchDrawerMode(state.drawerMode || "boxes", true);
+    }
+  }
+
+  function closePlayer() {
+    cancelRightArrowBoost(false);
+    state.playerOpen = false;
+    state.randomFeedMode = false;
+    state.randomHistory = [];
+    state.randomHistoryPos = -1;
+    state.loadToken++;
+    destroyMediaPipeline();
+    el.playerOverlay.classList.add("hidden");
+    el.popoverSpeed.classList.add("hidden");
+    el.popoverSort.classList.add("hidden");
+    el.popoverRotate.classList.add("hidden");
+    el.popoverFit.classList.add("hidden");
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    if (state.externalSession && state.tempBox) {
+      openBoxGrid(state.tempBox.id);
+    }
+  }
+
+  function destroyMediaPipeline() {
+    if (state.activeHlsVideoId) {
+      const releaseVid = state.activeHlsVideoId;
+      state.activeHlsVideoId = null;
+      fetch("/api/media/release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_id: releaseVid }),
+        keepalive: true,
+      }).catch(() => {});
+    }
+    if (state.hls) {
+      try { state.hls.destroy(); } catch (_) {}
+      state.hls = null;
+    }
+    el.mainVideo.pause();
+    el.mainVideo.removeAttribute("src");
+    el.mainVideo.load();
+  }
+
+  async function playIndex(idx, animDir = null) {
+    if (!state.queue.length) return;
+    cancelRightArrowBoost(false);
+    if (idx < 0) idx = state.queue.length - 1;
+    if (idx >= state.queue.length) idx = 0;
+
+    state.currentIndex = idx;
+    const video = state.queue[idx];
+    state.currentVideo = video;
+    if (state.randomFeedMode && video.box_id) {
+      state.playingBoxId = video.box_id;
+    }
+    const myToken = ++state.loadToken;
+
+    if (animDir) {
+      el.mainVideo.classList.add(animDir === "up" ? "slide-out-up" : "slide-out-down");
+      setTimeout(() => el.mainVideo.classList.remove("slide-out-up", "slide-out-down"), 220);
+    }
+
+    // Update overlay metadata immediately
+    el.playerQueueBadge.textContent = state.randomFeedMode
+      ? `🎲 随机刷 · ${idx + 1} / ${state.queue.length}`
+      : `${idx + 1} / ${state.queue.length}`;
+    el.playerBoxTag.textContent = `@${video.box_name || getBoxName(video.box_id || state.playingBoxId)}`;
+    el.playerDateTag.textContent = `· ${formatDate(video.mtime)}`;
+    el.playerVideoTitle.textContent = video.name;
+    el.ctrlVideoFormat.textContent = video.ext;
+    el.playerMetaTags.textContent = `#${video.ext}  #${formatBytes(video.size)}`;
+    el.progressFilled.style.width = "0%";
+    el.progressThumb.style.left = "0%";
+    el.progressBuffered.style.width = "0%";
+    el.timeCurrent.textContent = "00:00";
+    el.timeTotal.textContent = formatDuration(video.duration);
+    el.playerLoading.classList.remove("hidden");
+    el.playerLoadingText.textContent = "正在加载视频...";
+
+    updatePlayerSocialUI();
+    if (state.drawerOpen) {
+      if (state.drawerMode === "comments") {
+        loadVideoComments(video.id);
+      } else {
+        highlightPlayingInDrawer();
+      }
+    }
+
+    destroyMediaPipeline();
+    el.mainVideo.poster = state.preferences.cover_mode ? getThumbUrl(video) : "";
+    state.currentRotation = Number(state.videoRotations[video.id] || 0);
+    const savedSt = state.videoStretches[video.id];
+    state.currentStretch = savedSt ? { x: Number(savedSt.x ?? 1.0), y: Number(savedSt.y ?? 1.0) } : { x: 1.0, y: 1.0 };
+    updateRotationUI();
+    updateStretchUI();
+    updateVideoViewport();
+
+    try {
+      const info = await api(`/api/video/${video.id}/stream-info`);
+      if (myToken !== state.loadToken || !state.playerOpen) return;
+
+      Object.assign(video, info);
+      if (info.rotation !== undefined) {
+        state.currentRotation = Number(info.rotation || 0);
+        if (state.currentRotation === 0) {
+          delete state.videoRotations[video.id];
+        } else {
+          state.videoRotations[video.id] = state.currentRotation;
+        }
+        updateRotationUI();
+      }
+      if (info.stretch) {
+        const sx = Number(info.stretch.x ?? 1.0);
+        const sy = Number(info.stretch.y ?? 1.0);
+        state.currentStretch = { x: sx, y: sy };
+        if (Math.abs(sx - 1.0) < 0.005 && Math.abs(sy - 1.0) < 0.005) {
+          delete state.videoStretches[video.id];
+        } else {
+          state.videoStretches[video.id] = { x: sx, y: sy };
+        }
+        updateStretchUI();
+      }
+      updateVideoViewport();
+      updatePlayerSocialUI();
+      state.durationFallback = info.duration || 0;
+      el.timeTotal.textContent = formatDuration(info.duration);
+      const resTag = info.width && info.height ? ` #${info.width}×${info.height}` : "";
+      const codecTag = info.vcodec ? ` #${info.vcodec.toUpperCase()}` : "";
+      el.playerMetaTags.textContent = `#${video.ext}${resTag}${codecTag}  #${formatBytes(video.size)}`;
+      el.playerTranscodeBadge.classList.toggle("hidden", info.direct_play);
+
+      if (info.direct_play) {
+        el.mainVideo.src = info.raw_url;
+        el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
+        el.mainVideo.play().catch(() => {});
+      } else if (window.Hls && window.Hls.isSupported()) {
+        el.playerLoadingText.textContent = `正在转码适配 (${video.ext})...`;
+        state.activeHlsVideoId = video.id;
+        const hls = new window.Hls({
+          maxBufferLength: 24,
+          maxMaxBufferLength: 48,
+          enableWorker: true,
+        });
+        state.hls = hls;
+        hls.loadSource(info.hls_url);
+        hls.attachMedia(el.mainVideo);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          if (myToken !== state.loadToken) return;
+          el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
+          el.mainVideo.play().catch(() => {});
+        });
+        hls.on(window.Hls.Events.ERROR, (_, data) => {
+          if (data.fatal && myToken === state.loadToken) {
+            if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+              hls.startLoad();
+            } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+            } else {
+              el.playerLoading.classList.add("hidden");
+              toast("该视频流解码异常，已尝试恢复");
+            }
+          }
+        });
+      } else if (el.mainVideo.canPlayType("application/vnd.apple.mpegurl")) {
+        // Native HLS support (macOS Safari / WKWebView)
+        el.playerLoadingText.textContent = `正在转码适配 (${video.ext})...`;
+        el.mainVideo.src = info.hls_url;
+        el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
+        el.mainVideo.play().catch(() => {});
+      } else {
+        // Fallback direct
+        el.mainVideo.src = info.raw_url;
+        el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
+        el.mainVideo.play().catch(() => {});
+      }
+    } catch (err) {
+      if (myToken === state.loadToken) {
+        el.playerLoading.classList.add("hidden");
+        toast(`播放失败: ${err.message}`);
+      }
+    }
+  }
+
+  function stepVideo(delta) {
+    if (!state.queue.length) return;
+    const anim = delta > 0 ? "up" : "down";
+    if (state.randomFeedMode) {
+      if (delta < 0) {
+        if (state.randomHistoryPos > 0) {
+          state.randomHistoryPos -= 1;
+          const prevId = state.randomHistory[state.randomHistoryPos];
+          const prevIdx = state.queue.findIndex((v) => v.id === prevId);
+          if (prevIdx >= 0) {
+            playIndex(prevIdx, anim);
+            return;
+          }
+        }
+        toast("已经是本次随机刷的第一个视频");
+        return;
+      }
+
+      // Moving forward in random mode: revisit forward history first before rolling a new random video
+      if (state.randomHistoryPos >= 0 && state.randomHistoryPos < state.randomHistory.length - 1) {
+        state.randomHistoryPos += 1;
+        const nextHistoryId = state.randomHistory[state.randomHistoryPos];
+        const histIdx = state.queue.findIndex((v) => v.id === nextHistoryId);
+        if (histIdx >= 0) {
+          playIndex(histIdx, anim);
+          return;
+        }
+      }
+
+      if (state.queue.length <= 1) return;
+      let nextIdx = state.currentIndex;
+      while (nextIdx === state.currentIndex) {
+        nextIdx = Math.floor(Math.random() * state.queue.length);
+      }
+      if (state.randomHistoryPos < 0 && state.currentVideo) {
+        state.randomHistory = [state.currentVideo.id];
+        state.randomHistoryPos = 0;
+      }
+      if (state.queue[nextIdx]) {
+        state.randomHistory.push(state.queue[nextIdx].id);
+        state.randomHistoryPos = state.randomHistory.length - 1;
+      }
+      playIndex(nextIdx, anim);
+      return;
+    }
+    playIndex(state.currentIndex + delta, anim);
+  }
+
+  function togglePlayPause() {
+    if (el.mainVideo.paused) {
+      el.mainVideo.play().catch(() => {});
+      flashCenterIcon("▶");
+    } else {
+      el.mainVideo.pause();
+      flashCenterIcon("⏸");
+    }
+  }
+
+  function flashCenterIcon(symbol) {
+    el.centerFlash.textContent = symbol;
+    el.centerFlash.classList.remove("hidden");
+    // Restart CSS animation
+    el.centerFlash.style.animation = "none";
+    void el.centerFlash.offsetWidth;
+    el.centerFlash.style.animation = "";
+    setTimeout(() => el.centerFlash.classList.add("hidden"), 440);
+  }
+
+  function setPlaybackSpeed(speed) {
+    el.mainVideo.playbackRate = speed;
+    savePreference({ speed });
+  }
+
+  function changePlayerSort(sortBy, sortOrder, forceReshuffle = false) {
+    const currentVid = state.currentVideo ? state.currentVideo.id : null;
+    savePreference({ sort_by: sortBy, sort_order: sortOrder });
+
+    if (sortBy === "random") {
+      if (forceReshuffle || state.preferences.sort_by === "random") {
+        state.queue = shuffleCopy(state.queue);
+      }
+    } else {
+      state.queue = sortVideoList(state.queue, sortBy, sortOrder);
+    }
+
+    if (currentVid) {
+      const newIdx = state.queue.findIndex((v) => v.id === currentVid);
+      state.currentIndex = newIdx >= 0 ? newIdx : 0;
+    } else {
+      state.currentIndex = 0;
+    }
+    el.playerQueueBadge.textContent = `${state.currentIndex + 1} / ${state.queue.length}`;
+
+    if (state.drawerOpen) {
+      state.drawerVideos = sortVideoList(state.drawerVideos, sortBy, sortOrder);
+      renderDrawerVideos();
+    }
+    if (state.activeView === "box-grid") {
+      applyGridSortAndFilter();
+    } else if (state.activeView === "global-search") {
+      renderGlobalSearchGrid();
+    } else if (state.activeView === "favorites") {
+      renderFavoritesGrid();
+    }
+  }
+
+  // Video element events & adaptive viewport observer
+  el.mainVideo.addEventListener("loadedmetadata", () => {
+    el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
+    updateVideoViewport();
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (state.playerOpen) updateVideoViewport();
+    }).observe(el.videoContainer);
+  }
+  window.addEventListener("resize", () => {
+    if (state.playerOpen) updateVideoViewport();
+  });
+  el.mainVideo.addEventListener("canplay", () => {
+    el.playerLoading.classList.add("hidden");
+    el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
+  });
+  el.mainVideo.addEventListener("waiting", () => {
+    el.playerLoading.classList.remove("hidden");
+  });
+  el.mainVideo.addEventListener("playing", () => {
+    el.playerLoading.classList.add("hidden");
+    el.btnPlayPause.textContent = "⏸";
+  });
+  el.mainVideo.addEventListener("pause", () => {
+    el.btnPlayPause.textContent = "▶";
+  });
+  el.mainVideo.addEventListener("ended", () => {
+    const mode = state.preferences.play_mode;
+    if (mode === "loop") {
+      el.mainVideo.currentTime = 0;
+      el.mainVideo.play().catch(() => {});
+    } else if (mode === "sequence") {
+      stepVideo(1);
+    }
+  });
+
+  el.mainVideo.addEventListener("timeupdate", () => {
+    if (state.isDraggingProgress) return;
+    const dur = getEffectiveDuration();
+    const cur = el.mainVideo.currentTime || 0;
+    el.timeCurrent.textContent = formatDuration(cur);
+    if (dur > 0) {
+      el.timeTotal.textContent = formatDuration(dur);
+      const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+      el.progressFilled.style.width = `${pct}%`;
+      el.progressThumb.style.left = `${pct}%`;
+    }
+  });
+
+  el.mainVideo.addEventListener("progress", () => {
+    const dur = getEffectiveDuration();
+    if (dur > 0 && el.mainVideo.buffered.length > 0) {
+      const end = el.mainVideo.buffered.end(el.mainVideo.buffered.length - 1);
+      const pct = Math.max(0, Math.min(100, (end / dur) * 100));
+      el.progressBuffered.style.width = `${pct}%`;
+    }
+  });
+
+  function getEffectiveDuration() {
+    const d = el.mainVideo.duration;
+    if (d && isFinite(d) && d > 0) return d;
+    return state.durationFallback || 0;
+  }
+
+  // Interactive Scrubbing Progress Bar
+  function seekFromPointerEvent(e, commit) {
+    const rect = el.progressWrapper.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const dur = getEffectiveDuration();
+    const targetSec = ratio * dur;
+    el.progressFilled.style.width = `${ratio * 100}%`;
+    el.progressThumb.style.left = `${ratio * 100}%`;
+    el.timeCurrent.textContent = formatDuration(targetSec);
+    if (commit && dur > 0) {
+      el.mainVideo.currentTime = targetSec;
+    }
+  }
+
+  el.progressWrapper.addEventListener("mousedown", (e) => {
+    state.isDraggingProgress = true;
+    el.progressWrapper.classList.add("dragging");
+    seekFromPointerEvent(e, false);
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (state.isDraggingProgress) {
+      seekFromPointerEvent(e, false);
+    }
+  });
+  window.addEventListener("mouseup", (e) => {
+    if (state.isDraggingProgress) {
+      state.isDraggingProgress = false;
+      el.progressWrapper.classList.remove("dragging");
+      seekFromPointerEvent(e, true);
+    }
+  });
+  el.progressWrapper.addEventListener("mousemove", (e) => {
+    const dur = getEffectiveDuration();
+    if (!dur) return;
+    const rect = el.progressWrapper.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    el.progressTooltip.textContent = formatDuration(ratio * dur);
+    el.progressTooltip.style.left = `${ratio * 100}%`;
+    el.progressTooltip.classList.remove("hidden");
+  });
+  el.progressWrapper.addEventListener("mouseleave", () => {
+    el.progressTooltip.classList.add("hidden");
+  });
+
+  // Mouse Wheel inside Player Stage (Image 2 smooth switching)
+  el.playerStage.addEventListener("wheel", (e) => {
+    if (!state.playerOpen) return;
+    // Ignore wheel if hovering bottom bar or popovers
+    if (e.target.closest(".player-popover") || e.target.closest(".player-bottom-bar")) return;
+    e.preventDefault();
+    const now = Date.now();
+    if (now < state.wheelLockUntil) return;
+    if (Math.abs(e.deltaY) < 12) return;
+    state.wheelLockUntil = now + 380;
+    stepVideo(e.deltaY > 0 ? 1 : -1);
+  }, { passive: false });
+
+  // ========================================================
+  // Right-Side Storage Drawer & Comments Panel
+  // ========================================================
+  const AVATAR_POOL = ["😎", "🎬", "🦊", "🐱", "🐼", "🚀", "🎧", "🌟", "🌸", "🔥"];
+
+  function applyUserProfileUI() {
+    if (el.btnCommentAvatar) {
+      el.btnCommentAvatar.textContent = state.userProfile.avatar || "😎";
+    }
+    if (el.inputCommentAuthor) {
+      el.inputCommentAuthor.value = state.userProfile.name || "我";
+    }
+  }
+
+  function updatePlayerSocialUI() {
+    const v = state.currentVideo;
+    const likes = Number((v && v.likes) || 0);
+    const isFav = Boolean(v && v.is_favorite);
+    const commentCount = Number((v && v.comment_count) || 0);
+
+    if (el.btnSideLike) {
+      el.btnSideLike.classList.toggle("liked", likes > 0);
+      const circle = el.btnSideLike.querySelector(".side-icon-circle");
+      if (circle) circle.textContent = likes > 0 ? "❤️" : "🤍";
+      el.sideLikeCount.textContent = likes > 0 ? String(likes) : "点赞";
+    }
+    if (el.btnSideFav) {
+      el.btnSideFav.classList.toggle("favorited", isFav);
+      const circle = el.btnSideFav.querySelector(".side-icon-circle");
+      if (circle) circle.textContent = isFav ? "⭐" : "☆";
+      el.sideFavLabel.textContent = isFav ? "已收藏" : "收藏";
+    }
+    if (el.btnSideComment) {
+      el.sideCommentCount.textContent = commentCount > 0 ? String(commentCount) : "评论";
+    }
+    if (el.drawerCommentBadge) {
+      el.drawerCommentBadge.textContent = String(commentCount);
+    }
+  }
+
+  async function likeVideo(video, delta = 1) {
+    if (!video) return;
+    if (delta < 0 && Number(video.likes || 0) <= 0) {
+      toast("当前还没有点赞");
+      return;
+    }
+    try {
+      const res = await api(`/api/video/${video.id}/like`, {
+        method: "POST",
+        body: JSON.stringify({ delta }),
+      });
+      syncVideoSocialData(video.id, { likes: res.likes });
+      if (state.activeView === "box-grid" && state.preferences.sort_by === "likes") {
+        applyGridSortAndFilter();
+      } else if (state.activeView === "global-search" && state.preferences.sort_by === "likes") {
+        renderGlobalSearchGrid();
+      } else if (state.activeView === "favorites" && state.preferences.sort_by === "likes") {
+        renderFavoritesGrid();
+      }
+      if (delta < 0) {
+        toast(res.likes > 0 ? `已取消点赞 · 剩余 ❤️ ${res.likes}` : "已取消点赞");
+      } else {
+        toast(`已点赞 ❤️ ${res.likes}`);
+      }
+    } catch (err) {
+      toast(`${delta < 0 ? "取消点赞" : "点赞"}失败: ${err.message}`);
+    }
+  }
+
+  async function toggleFavoriteVideo(video) {
+    if (!video) return;
+    try {
+      const res = await api(`/api/video/${video.id}/favorite`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      state.favoritesCount = Number(res.favorites_count || 0);
+      syncVideoSocialData(video.id, { is_favorite: Boolean(res.is_favorite) });
+      renderSidebar();
+      if (state.activeView === "favorites") {
+        await fetchAndRenderFavorites();
+      }
+      toast(res.is_favorite ? "⭐ 已加入收藏夹" : "已取消收藏");
+    } catch (err) {
+      toast(`收藏操作失败: ${err.message}`);
+    }
+  }
+
+  function switchDrawerMode(mode, forceLoad = false) {
+    const nextMode = mode === "comments" ? "comments" : "boxes";
+    const changed = state.drawerMode !== nextMode;
+    state.drawerMode = nextMode;
+    el.tabDrawerBoxes.classList.toggle("active", nextMode === "boxes");
+    el.tabDrawerComments.classList.toggle("active", nextMode === "comments");
+    el.drawerBoxesPane.classList.toggle("hidden", nextMode !== "boxes");
+    el.drawerCommentsPane.classList.toggle("hidden", nextMode !== "comments");
+    el.btnDrawerLocate.classList.toggle("hidden", nextMode !== "boxes");
+    if (el.btnSideComment) {
+      el.btnSideComment.classList.toggle("active", state.drawerOpen && nextMode === "comments");
+    }
+
+    if (nextMode === "comments") {
+      applyUserProfileUI();
+      if (state.currentVideo && (changed || forceLoad)) {
+        loadVideoComments(state.currentVideo.id);
+      }
+    } else if (changed || forceLoad) {
+      const targetBox = state.drawerBoxId || state.playingBoxId || (state.boxes[0] && state.boxes[0].id);
+      renderDrawerTabs();
+      if (targetBox) {
+        loadDrawerBox(targetBox);
+      }
+    }
+  }
+
+  async function loadVideoComments(videoId) {
+    if (!videoId) return;
+    el.commentsList.innerHTML = `<div class="comments-empty">加载评论中...</div>`;
+    try {
+      const res = await api(`/api/video/${videoId}/comments`);
+      if (!state.currentVideo || state.currentVideo.id !== videoId) return;
+      state.currentComments = res.comments || [];
+      syncVideoSocialData(videoId, { comment_count: state.currentComments.length });
+      renderCommentsList();
+    } catch (err) {
+      el.commentsList.innerHTML = `<div class="comments-empty">加载失败: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderCommentsList() {
+    const list = state.currentComments || [];
+    el.commentsList.innerHTML = "";
+    if (!list.length) {
+      el.commentsList.innerHTML = `<div class="comments-empty">暂无评论，快来写下第一条评论吧 💬</div>`;
+      return;
+    }
+    list.forEach((c) => {
+      const item = document.createElement("div");
+      item.className = "comment-item";
+
+      const avatar = document.createElement("div");
+      avatar.className = "comment-avatar";
+      avatar.textContent = c.avatar || "😎";
+
+      const body = document.createElement("div");
+      body.className = "comment-body";
+
+      const header = document.createElement("div");
+      header.className = "comment-header";
+
+      const author = document.createElement("span");
+      author.className = "comment-author-name";
+      author.textContent = c.author || "我";
+
+      const time = document.createElement("span");
+      time.className = "comment-time";
+      time.textContent = formatDateTime(c.created_at);
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "comment-del-btn";
+      delBtn.textContent = "删除";
+      delBtn.onclick = () => deleteVideoComment(c.id);
+
+      header.append(author, time, delBtn);
+
+      const text = document.createElement("div");
+      text.className = "comment-text";
+      text.textContent = c.content || "";
+
+      body.append(header, text);
+      item.append(avatar, body);
+      el.commentsList.appendChild(item);
+    });
+  }
+
+  async function sendVideoComment() {
+    if (!state.currentVideo) return;
+    const content = el.inputCommentContent.value.trim();
+    if (!content) {
+      toast("请输入评论内容");
+      return;
+    }
+    const author = el.inputCommentAuthor.value.trim() || state.userProfile.name || "我";
+    const avatar = state.userProfile.avatar || "😎";
+    const videoId = state.currentVideo.id;
+    el.btnSendComment.disabled = true;
+    try {
+      if (author !== state.userProfile.name) {
+        state.userProfile.name = author;
+        await api("/api/user-profile", {
+          method: "PATCH",
+          body: JSON.stringify({ name: author }),
+        }).catch(() => {});
+      }
+      const res = await api(`/api/video/${videoId}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ content, author, avatar }),
+      });
+      el.inputCommentContent.value = "";
+      state.currentComments = [res.comment, ...(state.currentComments || [])];
+      syncVideoSocialData(videoId, { comment_count: res.comment_count });
+      renderCommentsList();
+      toast("评论已发布");
+    } catch (err) {
+      toast(`发送失败: ${err.message}`);
+    } finally {
+      el.btnSendComment.disabled = false;
+    }
+  }
+
+  async function deleteVideoComment(commentId) {
+    if (!state.currentVideo || !commentId) return;
+    const videoId = state.currentVideo.id;
+    try {
+      const res = await api(`/api/video/${videoId}/comments/${commentId}`, {
+        method: "DELETE",
+      });
+      state.currentComments = (state.currentComments || []).filter((c) => c.id !== commentId);
+      syncVideoSocialData(videoId, { comment_count: res.comment_count });
+      renderCommentsList();
+      toast("评论已删除");
+    } catch (err) {
+      toast(`删除失败: ${err.message}`);
+    }
+  }
+
+  function toggleDrawer(force, preferredMode = null) {
+    const modeChanged = Boolean(preferredMode && preferredMode !== state.drawerMode);
+    if (typeof force === "boolean") {
+      state.drawerOpen = force;
+    } else if (state.drawerOpen && modeChanged) {
+      state.drawerOpen = true;
+    } else {
+      state.drawerOpen = !state.drawerOpen;
+    }
+    if (preferredMode) {
+      state.drawerMode = preferredMode;
+    }
+    el.playerDrawer.classList.toggle("hidden", !state.drawerOpen);
+    el.btnSideDrawer.classList.toggle("active", state.drawerOpen);
+    el.btnCtrlDrawer.classList.toggle("active", state.drawerOpen);
+    if (el.btnSideComment) {
+      el.btnSideComment.classList.toggle("active", state.drawerOpen && state.drawerMode === "comments");
+    }
+    if (!state.externalSession) {
+      savePreference({ drawer_open: state.drawerOpen });
+    }
+    if (state.drawerOpen) {
+      switchDrawerMode(state.drawerMode || "boxes", true);
+    }
+  }
+
+  function renderDrawerTabs() {
+    el.drawerBoxTabs.innerHTML = "";
+    if (state.tempBox) {
+      const tTab = document.createElement("button");
+      tTab.className = `drawer-box-tab ${state.drawerBoxId === state.tempBox.id ? "active" : ""}`;
+      tTab.textContent = `📂 ${state.tempBox.name}（临时）`;
+      tTab.title = `当前打开视频所在文件夹（临时收纳箱，关闭程序后消失）\n${state.tempBox.path}`;
+      tTab.onclick = () => loadDrawerBox(state.tempBox.id);
+      el.drawerBoxTabs.appendChild(tTab);
+    }
+    if (state.externalSession) {
+      // External open mode: ONLY show the current folder's videos, never expose other saved boxes
+      return;
+    }
+    state.boxes.forEach((box) => {
+      const tab = document.createElement("button");
+      tab.className = `drawer-box-tab ${box.id === state.drawerBoxId ? "active" : ""}`;
+      tab.textContent = `📁 ${box.name}`;
+      tab.title = `${box.name} (${box.video_count}个视频)`;
+      tab.onclick = () => loadDrawerBox(box.id);
+      el.drawerBoxTabs.appendChild(tab);
+    });
+  }
+
+  async function loadDrawerBox(boxId) {
+    state.drawerBoxId = boxId;
+    renderDrawerTabs();
+    const { sort_by, sort_order } = state.preferences;
+
+    if (state.tempBox && boxId === state.tempBox.id) {
+      state.drawerVideos = sortVideoList(state.tempBox.videos || [], sort_by, sort_order);
+      el.drawerBoxMeta.textContent = `📂 ${state.tempBox.name}（临时文件夹）· ${state.drawerVideos.length} 个视频`;
+      renderDrawerVideos();
+      return;
+    }
+
+    try {
+      const data = await _getBoxDataCached(boxId, false);
+      // If viewing the currently playing box in random mode, preserve the active queue order so "播放中" matches cleanly
+      if (boxId === state.playingBoxId && sort_by === "random" && state.queue.length === (data.videos || []).length) {
+        state.drawerVideos = state.queue.slice();
+      } else {
+        state.drawerVideos = sortVideoList(data.videos || [], sort_by, sort_order);
+      }
+      el.drawerBoxMeta.textContent = `${data.box.name} · ${data.video_count} 个视频`;
+      renderDrawerVideos();
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  let drawerRenderCount = 0;
+  let drawerObserver = null;
+
+  function _createDrawerCardElement(v, idx, playingId) {
+    const card = document.createElement("div");
+    const isPlaying = v.id === playingId;
+    card.className = `drawer-card ${isPlaying ? "playing" : ""}`;
+    card.dataset.videoId = v.id;
+
+    const media = document.createElement("div");
+    media.className = "drawer-card-media";
+
+    const img = document.createElement("img");
+    img.src = getThumbUrl(v);
+    img.loading = "lazy";
+    img.alt = v.name;
+
+    const overlay = document.createElement("div");
+    overlay.className = "drawer-card-overlay";
+
+    const title = document.createElement("div");
+    title.className = "drawer-card-title";
+    title.textContent = v.name;
+    title.title = v.filename;
+
+    const dur = document.createElement("div");
+    dur.className = "drawer-card-dur";
+    dur.textContent = `${v.ext} · ${v.duration ? formatDuration(v.duration) : formatBytes(v.size)}`;
+
+    overlay.append(title, dur);
+    media.append(img, overlay);
+
+    if (isPlaying) {
+      const ind = document.createElement("div");
+      ind.className = "playing-indicator";
+      ind.innerHTML = `<div class="eq-bars"><span></span><span></span><span></span></div><span>播放中</span>`;
+      media.appendChild(ind);
+    }
+
+    card.appendChild(media);
+    const playFromDrawer = () => {
+      state.randomFeedMode = false;
+      state.randomHistory = [];
+      state.randomHistoryPos = -1;
+      state.playingBoxId = state.drawerBoxId;
+      state.queue = state.drawerVideos.slice();
+      playIndex(idx);
+    };
+    card.onclick = playFromDrawer;
+    card.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openVideoContextMenu(v, playFromDrawer, e.clientX, e.clientY);
+    });
+    return card;
+  }
+
+  function _appendDrawerBatch(targetEnd) {
+    const total = state.drawerVideos.length;
+    if (drawerRenderCount >= total) return;
+    const end = Math.min(total, targetEnd);
+    const playingId = state.currentVideo ? state.currentVideo.id : null;
+    const sentinel = el.drawerVideoGrid.querySelector(".drawer-sentinel");
+    const frag = document.createDocumentFragment();
+    for (let i = drawerRenderCount; i < end; i++) {
+      frag.appendChild(_createDrawerCardElement(state.drawerVideos[i], i, playingId));
+    }
+    drawerRenderCount = end;
+    if (sentinel) {
+      el.drawerVideoGrid.insertBefore(frag, sentinel);
+      if (drawerRenderCount >= total) {
+        sentinel.remove();
+        if (drawerObserver) {
+          drawerObserver.disconnect();
+          drawerObserver = null;
+        }
+      }
+    } else {
+      el.drawerVideoGrid.appendChild(frag);
+    }
+  }
+
+  function renderDrawerVideos() {
+    if (drawerObserver) {
+      drawerObserver.disconnect();
+      drawerObserver = null;
+    }
+    el.drawerVideoGrid.innerHTML = "";
+    drawerRenderCount = 0;
+
+    const total = state.drawerVideos.length;
+    if (!total) return;
+
+    const playingId = state.currentVideo ? state.currentVideo.id : null;
+    const playingIdx = playingId ? state.drawerVideos.findIndex((v) => v.id === playingId) : -1;
+    const initialCount = Math.max(90, playingIdx >= 0 ? playingIdx + 30 : 90);
+    _appendDrawerBatch(initialCount);
+
+    if (drawerRenderCount < total) {
+      const sentinel = document.createElement("div");
+      sentinel.className = "drawer-sentinel";
+      sentinel.style.gridColumn = "1 / -1";
+      sentinel.style.height = "24px";
+      el.drawerVideoGrid.appendChild(sentinel);
+
+      drawerObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            _appendDrawerBatch(drawerRenderCount + 90);
+          }
+        },
+        { root: el.drawerVideoGrid, rootMargin: "320px" }
+      );
+      drawerObserver.observe(sentinel);
+    }
+    scrollToPlayingInDrawer();
+  }
+
+  function highlightPlayingInDrawer() {
+    const playingId = state.currentVideo ? state.currentVideo.id : null;
+    if (playingId) {
+      const idx = state.drawerVideos.findIndex((v) => v.id === playingId);
+      if (idx >= drawerRenderCount) {
+        _appendDrawerBatch(idx + 30);
+      }
+    }
+    el.drawerVideoGrid.querySelectorAll(".drawer-card").forEach((card) => {
+      const isPlaying = card.dataset.videoId === playingId;
+      card.classList.toggle("playing", isPlaying);
+      const media = card.querySelector(".drawer-card-media") || card;
+      const existing = media.querySelector(".playing-indicator");
+      if (isPlaying && !existing) {
+        const ind = document.createElement("div");
+        ind.className = "playing-indicator";
+        ind.innerHTML = `<div class="eq-bars"><span></span><span></span><span></span></div><span>播放中</span>`;
+        media.appendChild(ind);
+      } else if (!isPlaying && existing) {
+        existing.remove();
+      }
+    });
+    scrollToPlayingInDrawer();
+  }
+
+  function scrollToPlayingInDrawer() {
+    const active = el.drawerVideoGrid.querySelector(".drawer-card.playing");
+    if (active) {
+      active.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  // Horizontal wheel scroll on drawer box tabs
+  el.drawerBoxTabs.addEventListener("wheel", (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      el.drawerBoxTabs.scrollLeft += e.deltaY;
+    }
+  }, { passive: false });
+
+  $("drawer-tabs-left").onclick = () => { el.drawerBoxTabs.scrollBy({ left: -160, behavior: "smooth" }); };
+  $("drawer-tabs-right").onclick = () => { el.drawerBoxTabs.scrollBy({ left: 160, behavior: "smooth" }); };
+  $("btn-drawer-locate").onclick = () => {
+    if (state.playingBoxId && state.drawerBoxId !== state.playingBoxId) {
+      loadDrawerBox(state.playingBoxId);
+    } else {
+      scrollToPlayingInDrawer();
+    }
+  };
+  $("btn-drawer-close").onclick = () => toggleDrawer(false);
+
+  // ========================================================
+  // Add / Batch Add / Rename / Delete Storage Boxes
+  // ========================================================
+  function openModal(id) {
+    $(id).classList.remove("hidden");
+  }
+  function closeModal(id) {
+    $(id).classList.add("hidden");
+  }
+
+  document.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.onclick = () => closeModal(btn.dataset.close);
+  });
+
+  async function pickFolder() {
+    const res = await api("/api/dialog/pick-folder", { method: "POST" });
+    return res.cancelled ? null : res.path;
+  }
+
+  function openAddBoxModal() {
+    $("input-add-path").value = "";
+    $("input-add-name").value = "";
+    $("input-add-recursive").checked = Boolean(state.preferences.add_include_subfolders ?? true);
+    openModal("modal-add-box");
+  }
+
+  $("btn-browse-single").onclick = async () => {
+    try {
+      const path = await pickFolder();
+      if (path) {
+        $("input-add-path").value = path;
+        if (!$("input-add-name").value.trim()) {
+          const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
+          $("input-add-name").value = parts[parts.length - 1] || "";
+        }
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  $("btn-confirm-add-box").onclick = async () => {
+    const path = $("input-add-path").value.trim();
+    const name = $("input-add-name").value.trim();
+    const include_subfolders = $("input-add-recursive").checked;
+    if (!path) {
+      toast("请选择或输入文件夹路径");
+      return;
+    }
+    try {
+      savePreference({ add_include_subfolders: include_subfolders });
+      const res = await api("/api/boxes", {
+        method: "POST",
+        body: JSON.stringify({ path, name, include_subfolders }),
+      });
+      closeModal("modal-add-box");
+      await loadInitialState();
+      toast(`已添加收纳箱: ${res.box.name}`);
+      openBoxGrid(res.box.id);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  // Batch Add Modal
+  function openBatchAddModal() {
+    $("input-batch-path").value = "";
+    $("batch-preview-section").classList.add("hidden");
+    $("batch-list").innerHTML = "";
+    $("btn-confirm-batch-add").disabled = true;
+    state.batchCandidates = [];
+    openModal("modal-batch-add");
+  }
+
+  $("btn-browse-batch").onclick = async () => {
+    try {
+      const path = await pickFolder();
+      if (path) {
+        $("input-batch-path").value = path;
+        await scanBatchParent(path);
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  $("btn-scan-batch").onclick = async () => {
+    const path = $("input-batch-path").value.trim();
+    if (!path) {
+      toast("请先选择或输入父文件夹路径");
+      return;
+    }
+    await scanBatchParent(path);
+  };
+
+  async function scanBatchParent(parentPath) {
+    try {
+      const res = await api("/api/boxes/batch-preview", {
+        method: "POST",
+        body: JSON.stringify({ path: parentPath }),
+      });
+      state.batchCandidates = (res.subfolders || []).map((f) => ({
+        ...f,
+        selected: f.video_count > 0 && !f.already_exists,
+      }));
+      renderBatchList();
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function renderBatchList() {
+    const listEl = $("batch-list");
+    listEl.innerHTML = "";
+    $("batch-preview-section").classList.remove("hidden");
+
+    const total = state.batchCandidates.length;
+    const withVideos = state.batchCandidates.filter((f) => f.video_count > 0).length;
+    $("batch-summary-text").textContent = `共发现 ${total} 个子文件夹（其中 ${withVideos} 个包含视频）`;
+
+    if (total === 0) {
+      listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-muted)">该目录下没有子文件夹</div>`;
+      $("btn-confirm-batch-add").disabled = true;
+      return;
+    }
+
+    state.batchCandidates.forEach((item, idx) => {
+      const row = document.createElement("label");
+      row.className = `batch-item ${item.already_exists ? "disabled" : ""}`;
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = item.selected;
+      cb.disabled = item.already_exists;
+      cb.onchange = () => {
+        state.batchCandidates[idx].selected = cb.checked;
+        updateBatchSubmitButton();
+      };
+
+      const info = document.createElement("div");
+      info.className = "batch-item-info";
+      info.innerHTML = `
+        <div class="batch-item-name">📁 ${escapeHtml(item.name)}</div>
+        <div class="batch-item-meta">${item.video_count} 个视频 · ${formatBytes(item.total_size)}</div>
+      `;
+
+      const tag = document.createElement("span");
+      tag.className = `batch-tag ${item.already_exists ? "exists" : ""}`;
+      tag.textContent = item.already_exists ? "已添加" : (item.video_count > 0 ? "可导入" : "无视频");
+
+      row.append(cb, info, tag);
+      listEl.appendChild(row);
+    });
+    updateBatchSubmitButton();
+  }
+
+  function updateBatchSubmitButton() {
+    const count = state.batchCandidates.filter((f) => f.selected && !f.already_exists).length;
+    const btn = $("btn-confirm-batch-add");
+    btn.disabled = count === 0;
+    btn.textContent = count > 0 ? `批量导入 (${count} 个收纳箱)` : "批量导入收纳箱";
+  }
+
+  $("btn-batch-select-nonempty").onclick = () => {
+    state.batchCandidates.forEach((f) => { if (!f.already_exists) f.selected = f.video_count > 0; });
+    renderBatchList();
+  };
+  $("btn-batch-select-all").onclick = () => {
+    state.batchCandidates.forEach((f) => { if (!f.already_exists) f.selected = true; });
+    renderBatchList();
+  };
+  $("btn-batch-select-none").onclick = () => {
+    state.batchCandidates.forEach((f) => { f.selected = false; });
+    renderBatchList();
+  };
+
+  $("btn-confirm-batch-add").onclick = async () => {
+    const selected = state.batchCandidates
+      .filter((f) => f.selected && !f.already_exists)
+      .map((f) => ({ path: f.path, name: f.name }));
+    if (!selected.length) return;
+    try {
+      const res = await api("/api/boxes/batch", {
+        method: "POST",
+        body: JSON.stringify({ folders: selected, include_subfolders: true }),
+      });
+      closeModal("modal-batch-add");
+      await loadInitialState();
+      toast(`成功批量添加 ${res.count} 个收纳箱`);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  function openRenameModal(box) {
+    state.renameBoxId = box.id;
+    $("input-rename-box").value = box.name;
+    openModal("modal-rename-box");
+    setTimeout(() => $("input-rename-box").focus(), 40);
+  }
+
+  $("btn-confirm-rename").onclick = async () => {
+    const name = $("input-rename-box").value.trim();
+    if (!name || !state.renameBoxId) return;
+    try {
+      await api(`/api/boxes/${state.renameBoxId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      });
+      closeModal("modal-rename-box");
+      await loadInitialState();
+      toast("重命名成功");
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  async function deleteBox(box) {
+    if (!confirm(`确定从收纳箱列表中移除“${box.name}”吗？\n（仅移除列表记录，不会删除本地视频文件）`)) {
+      return;
+    }
+    try {
+      await api(`/api/boxes/${box.id}`, { method: "DELETE" });
+      if (state.currentBoxId === box.id) {
+        state.currentBoxId = null;
+        showView("overview");
+      }
+      await loadInitialState();
+      toast(`已移除收纳箱: ${box.name}`);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // ========================================================
+  // Event Bindings & Shortcuts
+  // ========================================================
+  el.navOverview.onclick = () => showView("overview");
+  el.navFavorites.onclick = () => openFavoritesView();
+  $("btn-favorites-back").onclick = () => showView("overview");
+  el.navRandomFeed.onclick = () => startRandomFeed();
+  el.navRandomFeed.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    openRandomPoolModal();
+  });
+  $("btn-manage-random-pool").onclick = (e) => {
+    e.stopPropagation();
+    openRandomPoolModal();
+  };
+  el.navGlobalSearch.onclick = () => {
+    openGlobalSearchView();
+    setTimeout(() => el.globalSearchInput.focus(), 40);
+  };
+  $("btn-search-back").onclick = () => showView("overview");
+  $("btn-back-overview").onclick = () => showView("overview");
+  $("btn-refresh-all").onclick = () => loadInitialState(true).then(() => toast("已重新扫描所有收纳箱"));
+
+  const refreshCtxMenu = $("refresh-context-menu");
+
+  function openRefreshContextMenu(clientX, clientY) {
+    closeBoxContextMenu();
+    closeVideoContextMenu();
+    refreshCtxMenu.classList.remove("hidden");
+    const rect = refreshCtxMenu.getBoundingClientRect();
+    const x = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const y = Math.min(clientY, window.innerHeight - rect.height - 8);
+    refreshCtxMenu.style.left = `${Math.max(8, x)}px`;
+    refreshCtxMenu.style.top = `${Math.max(8, y)}px`;
+  }
+
+  function closeRefreshContextMenu() {
+    if (refreshCtxMenu) refreshCtxMenu.classList.add("hidden");
+  }
+
+  async function runDeepRefresh() {
+    toast("正在深度扫描父目录与根目录寻找新文件夹...");
+    try {
+      const res = await api("/api/boxes/deep-refresh", {
+        method: "POST",
+        body: JSON.stringify({ min_videos: 1 }),
+      });
+      state.boxCache = {};
+      state.thumbBust = Date.now();
+      await loadInitialState(false);
+      if (state.activeView === "box-grid" && state.currentBoxId) {
+        await fetchAndRenderBoxGrid(state.currentBoxId, false);
+      } else if (state.activeView === "global-search" && state.globalQuery.trim()) {
+        await performGlobalSearch(state.globalQuery);
+      }
+      if (res.added_count > 0) {
+        const names = (res.added_boxes || []).slice(0, 4).map((b) => b.name).join("、");
+        const suffix = res.added_count > 4 ? ` 等 ${res.added_count} 个` : "";
+        toast(`深度刷新完成！已自动新增 ${res.added_count} 个收纳箱（${res.total_new_videos} 个视频）：${names}${suffix}`);
+      } else {
+        toast("深度刷新完成，暂未发现包含视频的新增文件夹");
+      }
+    } catch (err) {
+      toast(`深度刷新失败: ${err.message}`);
+    }
+  }
+
+  [$("btn-refresh-all"), $("nav-boxes-header")].forEach((node) => {
+    if (!node) return;
+    node.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openRefreshContextMenu(e.clientX, e.clientY);
+    });
+  });
+
+  if (refreshCtxMenu) {
+    refreshCtxMenu.querySelectorAll(".ctx-item").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const action = btn.dataset.raction;
+        closeRefreshContextMenu();
+        if (action === "normal") {
+          loadInitialState(true).then(() => toast("已重新扫描所有收纳箱"));
+        } else if (action === "deep") {
+          runDeepRefresh();
+        }
+      };
+    });
+  }
+
+  // Cover Mode toggles (remembered across app restarts)
+  el.toggleCoverMode.addEventListener("change", (e) => {
+    toggleCoverMode(Boolean(e.target.checked));
+  });
+  document.querySelectorAll(".cover-mode-btn").forEach((btn) => {
+    btn.onclick = () => toggleCoverMode();
+  });
+  document.querySelectorAll(".hover-sound-btn").forEach((btn) => {
+    btn.onclick = () => toggleHoverSound();
+  });
+
+  // Global search bindings
+  let globalSearchDebounce = null;
+  function triggerGlobalSearchInput(val, immediate = false) {
+    el.sidebarGlobalSearch.value = val;
+    el.overviewGlobalSearch.value = val;
+    el.globalSearchInput.value = val;
+    if (globalSearchDebounce) clearTimeout(globalSearchDebounce);
+    if (immediate) {
+      openGlobalSearchView(val);
+    } else {
+      globalSearchDebounce = setTimeout(() => {
+        if (state.activeView !== "global-search") {
+          showView("global-search");
+        }
+        performGlobalSearch(val);
+      }, 240);
+    }
+  }
+
+  el.sidebarGlobalSearch.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerGlobalSearchInput(el.sidebarGlobalSearch.value, true);
+    }
+  });
+  el.sidebarGlobalSearch.addEventListener("input", (e) => {
+    el.sidebarGlobalSearchClear.classList.toggle("hidden", !e.target.value);
+  });
+  el.sidebarGlobalSearchClear.onclick = () => {
+    triggerGlobalSearchInput("", true);
+  };
+
+  el.overviewGlobalSearch.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerGlobalSearchInput(el.overviewGlobalSearch.value, true);
+    }
+  });
+
+  el.globalSearchInput.addEventListener("input", (e) => {
+    triggerGlobalSearchInput(e.target.value, false);
+  });
+  el.globalSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerGlobalSearchInput(el.globalSearchInput.value, true);
+    }
+  });
+  el.globalSearchClear.onclick = () => {
+    triggerGlobalSearchInput("", true);
+    el.globalSearchInput.focus();
+  };
+
+  $("btn-global-play-all").onclick = () => {
+    if (!state.globalSearchSorted.length) {
+      toast("当前没有可播放的搜索结果");
+      return;
+    }
+    const first = state.globalSearchSorted[0];
+    openPlayer(first.box_id, state.globalSearchSorted, 0);
+  };
+
+  $("btn-add-box").onclick = openAddBoxModal;
+  $("btn-overview-add").onclick = openAddBoxModal;
+  $("btn-empty-add").onclick = openAddBoxModal;
+
+  $("btn-batch-add").onclick = openBatchAddModal;
+  $("btn-overview-batch").onclick = openBatchAddModal;
+  $("btn-empty-batch").onclick = openBatchAddModal;
+
+  $("btn-grid-refresh").onclick = () => {
+    if (state.currentBoxId) {
+      fetchAndRenderBoxGrid(state.currentBoxId, true).then(() => toast("已重新扫描文件夹"));
+    }
+  };
+
+  $("btn-grid-play-all").onclick = () => {
+    if (!state.gridVideosSorted.length) {
+      toast("当前列表没有可播放的视频");
+      return;
+    }
+    openPlayer(state.currentBoxId, state.gridVideosSorted, 0);
+  };
+
+  el.gridSearchInput.addEventListener("input", (e) => {
+    state.searchQuery = e.target.value;
+    el.gridSearchClear.classList.toggle("hidden", !state.searchQuery);
+    applyGridSortAndFilter();
+  });
+  el.gridSearchClear.onclick = () => {
+    state.searchQuery = "";
+    el.gridSearchInput.value = "";
+    el.gridSearchClear.classList.add("hidden");
+    applyGridSortAndFilter();
+  };
+
+  function bindSortPillGroup(groupEl, onChanged) {
+    if (!groupEl) return;
+    groupEl.querySelectorAll(".sort-pill").forEach((pill) => {
+      pill.onclick = () => {
+        const target = pill.dataset.sort;
+        let order = state.preferences.sort_order;
+        if (target === "random") {
+          order = "asc";
+        } else if (state.preferences.sort_by === target) {
+          order = order === "asc" ? "desc" : "asc";
+        } else {
+          order = target === "name" ? "asc" : "desc";
+        }
+        savePreference({ sort_by: target, sort_order: order });
+        onChanged();
+      };
+    });
+  }
+
+  bindSortPillGroup(el.gridSortGroup, applyGridSortAndFilter);
+  bindSortPillGroup(el.globalSortGroup, renderGlobalSearchGrid);
+  bindSortPillGroup(el.favoritesSortGroup, renderFavoritesGrid);
+
+  el.favoritesSearchInput.addEventListener("input", (e) => {
+    state.favoritesSearch = e.target.value;
+    el.favoritesSearchClear.classList.toggle("hidden", !state.favoritesSearch);
+    renderFavoritesGrid();
+  });
+  el.favoritesSearchClear.onclick = () => {
+    state.favoritesSearch = "";
+    el.favoritesSearchInput.value = "";
+    el.favoritesSearchClear.classList.add("hidden");
+    renderFavoritesGrid();
+  };
+  $("btn-favorites-play-all").onclick = () => {
+    if (!state.favoritesSorted.length) {
+      toast("当前收藏夹没有可播放的视频");
+      return;
+    }
+    const first = state.favoritesSorted[0];
+    openPlayer(first ? first.box_id : null, state.favoritesSorted, 0);
+  };
+
+  // Player controls
+  $("btn-player-exit").onclick = closePlayer;
+  el.videoContainer.onclick = (e) => {
+    if (e.target === el.videoContainer || e.target === el.mainVideo) {
+      togglePlayPause();
+    }
+  };
+  el.videoContainer.ondblclick = () => toggleFullscreen();
+
+  el.btnPlayPause.onclick = togglePlayPause;
+  $("btn-ctrl-next").onclick = () => stepVideo(1);
+  $("btn-side-prev").onclick = () => stepVideo(-1);
+  $("btn-side-next").onclick = () => stepVideo(1);
+
+  el.btnSideLike.onclick = (e) => {
+    e.stopPropagation();
+    if (state.currentVideo) likeVideo(state.currentVideo, 1);
+  };
+  el.btnSideLike.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (state.currentVideo) likeVideo(state.currentVideo, -1);
+  });
+  el.btnSideFav.onclick = (e) => {
+    e.stopPropagation();
+    if (state.currentVideo) toggleFavoriteVideo(state.currentVideo);
+  };
+  el.btnSideComment.onclick = (e) => {
+    e.stopPropagation();
+    toggleDrawer(undefined, "comments");
+  };
+
+  el.tabDrawerBoxes.onclick = () => switchDrawerMode("boxes");
+  el.tabDrawerComments.onclick = () => switchDrawerMode("comments");
+
+  el.btnCommentAvatar.onclick = async () => {
+    const idx = AVATAR_POOL.indexOf(state.userProfile.avatar);
+    const nextAvatar = AVATAR_POOL[(idx + 1) % AVATAR_POOL.length];
+    state.userProfile.avatar = nextAvatar;
+    applyUserProfileUI();
+    try {
+      await api("/api/user-profile", {
+        method: "PATCH",
+        body: JSON.stringify({ avatar: nextAvatar }),
+      });
+    } catch (_) {}
+  };
+  el.inputCommentAuthor.addEventListener("change", async (e) => {
+    const name = e.target.value.trim() || "我";
+    state.userProfile.name = name;
+    applyUserProfileUI();
+    try {
+      await api("/api/user-profile", {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      });
+    } catch (_) {}
+  });
+  el.btnSendComment.onclick = sendVideoComment;
+  el.inputCommentContent.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendVideoComment();
+    }
+  });
+
+  $("btn-player-top-drawer").onclick = () => toggleDrawer(undefined, "boxes");
+  el.btnSideDrawer.onclick = () => toggleDrawer(undefined, "boxes");
+  el.btnCtrlDrawer.onclick = () => toggleDrawer(undefined, "boxes");
+
+  $("btn-side-reveal").onclick = () => {
+    if (state.currentVideo) {
+      api(`/api/video/${state.currentVideo.id}/reveal`, { method: "POST" }).catch((err) => toast(err.message));
+    }
+  };
+
+  el.btnCtrlMode.onclick = () => {
+    const order = ["sequence", "loop", "pause"];
+    const next = order[(order.indexOf(state.preferences.play_mode) + 1) % order.length];
+    savePreference({ play_mode: next });
+  };
+
+  function hideAllPopovers() {
+    el.popoverSpeed.classList.add("hidden");
+    el.popoverSort.classList.add("hidden");
+    el.popoverRotate.classList.add("hidden");
+    el.popoverFit.classList.add("hidden");
+  }
+
+  function togglePopover(pop) {
+    const willShow = pop.classList.contains("hidden");
+    hideAllPopovers();
+    if (willShow) pop.classList.remove("hidden");
+  }
+
+  $("btn-side-speed").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSpeed); };
+  el.btnCtrlSpeed.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSpeed); };
+  $("btn-side-sort").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSort); };
+  el.btnCtrlSort.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSort); };
+  $("btn-side-rotate").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverRotate); };
+  el.btnCtrlRotate.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverRotate); };
+  $("btn-side-fit").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverFit); };
+  el.btnCtrlFit.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverFit); };
+
+  // Rotation controls (remembered per video)
+  $("btn-rotate-ccw").onclick = () => {
+    setVideoRotation((state.currentRotation - 90 + 360) % 360);
+  };
+  $("btn-rotate-cw").onclick = () => {
+    setVideoRotation((state.currentRotation + 90) % 360);
+  };
+  document.querySelectorAll(".rotate-opt-btn").forEach((btn) => {
+    btn.onclick = () => {
+      setVideoRotation(Number(btn.dataset.rot));
+    };
+  });
+
+  // Fit mode & scale controls
+  document.querySelectorAll(".fit-opt-btn").forEach((btn) => {
+    btn.onclick = () => {
+      savePreference({ fit_mode: btn.dataset.fit });
+    };
+  });
+  el.videoScaleSlider.addEventListener("input", (e) => {
+    const sc = parseFloat(e.target.value);
+    state.preferences.video_scale = sc;
+    el.scaleValueLabel.textContent = `${Math.round(sc * 100)}%`;
+    updateVideoViewport();
+  });
+  el.videoScaleSlider.addEventListener("change", (e) => {
+    savePreference({ video_scale: parseFloat(e.target.value) });
+  });
+  document.querySelectorAll(".scale-preset-btn[data-scale]").forEach((btn) => {
+    btn.onclick = () => {
+      savePreference({ video_scale: parseFloat(btn.dataset.scale) });
+    };
+  });
+  $("btn-reset-viewport").onclick = () => {
+    savePreference({ fit_mode: "contain", video_scale: 1.0 });
+    setVideoStretch(1.0, 1.0, true);
+    toast("已恢复智能自适应与原始比例 (100%)");
+  };
+
+  if (el.videoStretchX) {
+    el.videoStretchX.addEventListener("input", (e) => {
+      setVideoStretch(parseFloat(e.target.value), state.currentStretch.y, false);
+    });
+    el.videoStretchX.addEventListener("change", (e) => {
+      setVideoStretch(parseFloat(e.target.value), state.currentStretch.y, true);
+    });
+  }
+  if (el.videoStretchY) {
+    el.videoStretchY.addEventListener("input", (e) => {
+      setVideoStretch(state.currentStretch.x, parseFloat(e.target.value), false);
+    });
+    el.videoStretchY.addEventListener("change", (e) => {
+      setVideoStretch(state.currentStretch.x, parseFloat(e.target.value), true);
+    });
+  }
+  document.querySelectorAll(".stretch-preset-btn[data-aspect]").forEach((btn) => {
+    btn.onclick = () => {
+      const raw = btn.dataset.aspect;
+      if (raw === "reset") {
+        setVideoStretch(1.0, 1.0, true);
+        toast("已恢复视频原始宽高比例 (1:1)");
+        return;
+      }
+      const targetRatio = parseFloat(raw);
+      let vw = el.mainVideo.videoWidth || (state.currentVideo && state.currentVideo.width) || 16;
+      let vh = el.mainVideo.videoHeight || (state.currentVideo && state.currentVideo.height) || 9;
+      if (vw <= 0 || vh <= 0) { vw = 16; vh = 9; }
+      const natRatio = vw / vh;
+      const k = Math.sqrt(targetRatio / natRatio);
+      const sx = Math.max(0.4, Math.min(2.5, k));
+      const sy = Math.max(0.4, Math.min(2.5, 1 / k));
+      setVideoStretch(sx, sy, true);
+      toast(`已调整画面比例为 ${btn.textContent}`);
+    };
+  });
+
+  document.querySelectorAll(".sort-opt-btn").forEach((btn) => {
+    btn.onclick = () => {
+      changePlayerSort(btn.dataset.sort, btn.dataset.order, btn.dataset.sort === "random");
+      el.popoverSort.classList.add("hidden");
+    };
+  });
+  el.btnReshuffle.onclick = () => {
+    changePlayerSort("random", "asc", true);
+    toast("已重新随机洗牌");
+  };
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".player-popover")) {
+      hideAllPopovers();
+    }
+  });
+
+  // Volume & Mute
+  el.volumeSlider.addEventListener("input", (e) => {
+    const vol = parseFloat(e.target.value);
+    savePreference({ volume: vol, muted: vol === 0 });
+  });
+  el.btnMute.onclick = () => {
+    const nextMuted = !state.preferences.muted;
+    savePreference({ muted: nextMuted });
+  };
+
+  async function openMiniPlayer(video, opts = {}) {
+    if (!video) return;
+    try {
+      const payload = {
+        video_id: video.id,
+        start_time: Number(opts.start_time || 0),
+        rotation: opts.rotation !== undefined ? Number(opts.rotation) : Number(state.videoRotations[video.id] || 0),
+        speed: Number(state.preferences.speed || 1.0),
+        volume: Number(state.preferences.volume ?? 0.9),
+        muted: Boolean(state.preferences.muted),
+      };
+      if (opts.target_w && opts.target_h) {
+        payload.target_w = Math.round(opts.target_w);
+        payload.target_h = Math.round(opts.target_h);
+      }
+      const res = await api("/api/mini-window", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (res.handled === "browser" && res.mini_url) {
+        window.open(
+          res.mini_url,
+          `vb_mini_${res.win_id || Date.now()}`,
+          `width=${res.width || 640},height=${res.height || 420},resizable=yes,scrollbars=no`
+        );
+      }
+      toast(`已打开小窗播放：${video.name}（可同时播放多个视频）`);
+    } catch (err) {
+      toast(`打开小窗失败: ${err.message}`);
+    }
+  }
+
+  $("btn-mini-window").onclick = (e) => {
+    e.stopPropagation();
+    if (!state.currentVideo) return;
+    const rect = el.mainVideo.getBoundingClientRect();
+    const curTime = el.mainVideo.currentTime || 0;
+    if (!el.mainVideo.paused) {
+      el.mainVideo.pause();
+    }
+    openMiniPlayer(state.currentVideo, {
+      start_time: curTime,
+      rotation: state.currentRotation || 0,
+      target_w: rect && rect.width > 40 ? rect.width : null,
+      target_h: rect && rect.height > 40 ? rect.height : null,
+    });
+  };
+
+  async function toggleFullscreen() {
+    try {
+      if (!document.fullscreenElement) {
+        await el.playerOverlay.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch (_) {
+      api("/api/window/fullscreen", { method: "POST" }).catch(() => {});
+    }
+  }
+  $("btn-fullscreen").onclick = toggleFullscreen;
+
+  // Keyboard shortcuts (ArrowRight tap = +5s seek; ArrowRight long-press = 2x/3x speed boost)
+  function cancelRightArrowBoost(restoreVideo = true) {
+    if (rightHoldState.timer) {
+      clearTimeout(rightHoldState.timer);
+      rightHoldState.timer = null;
+    }
+    const wasLong = rightHoldState.longActive;
+    const wasPaused = rightHoldState.wasPaused;
+    rightHoldState.down = false;
+    rightHoldState.longActive = false;
+    rightHoldState.wasPaused = false;
+    if (el.boostBadge) el.boostBadge.classList.add("hidden");
+    if (wasLong && restoreVideo) {
+      el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
+      if (wasPaused && !el.mainVideo.paused) {
+        el.mainVideo.pause();
+      }
+    }
+  }
+
+  document.querySelectorAll(".hold-speed-btn").forEach((btn) => {
+    btn.onclick = () => {
+      const val = Number(btn.dataset.holdSpeed) === 3 ? 3 : 2;
+      savePreference({ long_press_speed: val });
+      toast(`已设置长按右方向键为 ${val}x 倍速`);
+    };
+  });
+
+  window.addEventListener("blur", () => cancelRightArrowBoost(true));
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (state.playerOpen) closePlayer();
+      openGlobalSearchView();
+      setTimeout(() => el.globalSearchInput.focus(), 40);
+      return;
+    }
+
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if (!state.playerOpen) return;
+
+    if (e.key === " " || e.code === "Space") {
+      e.preventDefault();
+      togglePlayPause();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      stepVideo(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      stepVideo(-1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      if (!rightHoldState.down) {
+        rightHoldState.down = true;
+        rightHoldState.longActive = false;
+        rightHoldState.wasPaused = el.mainVideo.paused;
+        rightHoldState.timer = setTimeout(() => {
+          if (!rightHoldState.down || !state.playerOpen) return;
+          rightHoldState.longActive = true;
+          const boost = Number(state.preferences.long_press_speed) === 3 ? 3.0 : 2.0;
+          if (el.mainVideo.paused) {
+            el.mainVideo.play().catch(() => {});
+          }
+          el.mainVideo.playbackRate = boost;
+          if (el.boostBadge) {
+            el.boostBadge.textContent = boost >= 3 ? "🚀 长按 → · 3x 倍速快进中" : "⚡ 长按 → · 2x 倍速快进中";
+            el.boostBadge.classList.remove("hidden");
+          }
+        }, 220);
+      }
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      el.mainVideo.currentTime = Math.max(0, (el.mainVideo.currentTime || 0) - 5);
+    } else if (e.key === "b" || e.key === "B") {
+      toggleDrawer();
+    } else if (e.key === "c" || e.key === "C") {
+      toggleDrawer(undefined, "comments");
+    } else if (e.key === "r" || e.key === "R") {
+      const nextRot = (state.currentRotation + 90) % 360;
+      setVideoRotation(nextRot);
+      toast(`已旋转至 ${nextRot}°`);
+    } else if (e.key === "m" || e.key === "M") {
+      el.btnMute.click();
+    } else if (e.key === "f" || e.key === "F") {
+      toggleFullscreen();
+    } else if (e.key === "Escape") {
+      if (!el.popoverSpeed.classList.contains("hidden") ||
+          !el.popoverSort.classList.contains("hidden") ||
+          !el.popoverRotate.classList.contains("hidden") ||
+          !el.popoverFit.classList.contains("hidden")) {
+        hideAllPopovers();
+      } else if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else {
+        closePlayer();
+      }
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (e.key === "ArrowRight" && rightHoldState.down) {
+      e.preventDefault();
+      const wasLong = rightHoldState.longActive;
+      cancelRightArrowBoost(true);
+      if (!wasLong && state.playerOpen) {
+        el.mainVideo.currentTime = Math.min(getEffectiveDuration(), (el.mainVideo.currentTime || 0) + 5);
+      }
+    }
+  });
+
+  // Context Menu for Storage Boxes (Right-click)
+  let ctxTargetBox = null;
+  const ctxMenu = $("box-context-menu");
+
+  function openBoxContextMenu(box, clientX, clientY) {
+    closeVideoContextMenu();
+    closeRefreshContextMenu();
+    ctxTargetBox = box;
+    const pinBtn = ctxMenu.querySelector('[data-action="pin"]');
+    if (pinBtn) {
+      pinBtn.textContent = box.pinned ? "📍 取消置顶" : "📌 置顶收纳箱";
+    }
+    const rndBtn = ctxMenu.querySelector('[data-action="random-toggle"]');
+    if (rndBtn) {
+      const inRandom = box.include_in_random !== false;
+      rndBtn.textContent = inRandom ? "🎲 移出随机刷" : "🎲 加入随机刷";
+    }
+    ctxMenu.classList.remove("hidden");
+    const rect = ctxMenu.getBoundingClientRect();
+    const x = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const y = Math.min(clientY, window.innerHeight - rect.height - 8);
+    ctxMenu.style.left = `${Math.max(8, x)}px`;
+    ctxMenu.style.top = `${Math.max(8, y)}px`;
+  }
+
+  function closeBoxContextMenu() {
+    ctxTargetBox = null;
+    ctxMenu.classList.add("hidden");
+  }
+
+  ctxMenu.querySelectorAll(".ctx-item").forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const box = ctxTargetBox;
+      const action = btn.dataset.action;
+      closeBoxContextMenu();
+      if (!box) return;
+
+      if (action === "view") {
+        await openBoxGrid(box.id);
+      } else if (action === "pin") {
+        await togglePinBox(box);
+      } else if (action === "random-toggle") {
+        await toggleBoxRandom(box);
+      } else if (action === "play") {
+        await openBoxAndPlay(box.id);
+      } else if (action === "move-up") {
+        await moveBoxStep(box.id, -1);
+      } else if (action === "move-down") {
+        await moveBoxStep(box.id, 1);
+      } else if (action === "rename") {
+        openRenameModal(box);
+      } else if (action === "reveal") {
+        api(`/api/boxes/${box.id}/reveal`, { method: "POST" }).catch((err) => toast(err.message));
+      } else if (action === "delete") {
+        await deleteBox(box);
+      }
+    };
+  });
+
+  // Random Feed Pool Management Modal
+  let randomPoolDraft = new Set();
+
+  function openRandomPoolModal() {
+    randomPoolDraft = new Set(
+      state.boxes.filter((b) => b.include_in_random !== false).map((b) => b.id)
+    );
+    renderRandomPoolList();
+    openModal("modal-random-boxes");
+  }
+
+  function renderRandomPoolList() {
+    const listEl = $("random-pool-list");
+    listEl.innerHTML = "";
+    $("random-pool-summary").textContent = `已选 ${randomPoolDraft.size} / ${state.boxes.length} 个收纳箱`;
+
+    if (!state.boxes.length) {
+      listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-muted)">暂无收纳箱</div>`;
+      return;
+    }
+
+    state.boxes.forEach((box) => {
+      const row = document.createElement("label");
+      row.className = "batch-item";
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = randomPoolDraft.has(box.id);
+      const tag = document.createElement("span");
+      tag.className = `batch-tag ${cb.checked ? "exists" : ""}`;
+      tag.textContent = cb.checked ? "参与随机" : "已排除";
+
+      cb.onchange = () => {
+        if (cb.checked) randomPoolDraft.add(box.id);
+        else randomPoolDraft.delete(box.id);
+        tag.className = `batch-tag ${cb.checked ? "exists" : ""}`;
+        tag.textContent = cb.checked ? "参与随机" : "已排除";
+        $("random-pool-summary").textContent = `已选 ${randomPoolDraft.size} / ${state.boxes.length} 个收纳箱`;
+      };
+
+      const info = document.createElement("div");
+      info.className = "batch-item-info";
+      info.innerHTML = `
+        <div class="batch-item-name">${box.pinned ? "📌" : "📁"} ${escapeHtml(box.name)}</div>
+        <div class="batch-item-meta">${box.video_count} 个视频 · ${formatBytes(box.total_size)}</div>
+      `;
+
+      row.append(cb, info, tag);
+      listEl.appendChild(row);
+    });
+  }
+
+  $("btn-random-select-all").onclick = () => {
+    randomPoolDraft = new Set(state.boxes.map((b) => b.id));
+    renderRandomPoolList();
+  };
+  $("btn-random-select-none").onclick = () => {
+    randomPoolDraft.clear();
+    renderRandomPoolList();
+  };
+  $("btn-confirm-random-pool").onclick = async () => {
+    try {
+      const includedIds = Array.from(randomPoolDraft);
+      await api("/api/boxes/random-pool", {
+        method: "PUT",
+        body: JSON.stringify({ included_ids: includedIds }),
+      });
+      state.boxes.forEach((b) => {
+        b.include_in_random = randomPoolDraft.has(b.id);
+      });
+      renderSidebar();
+      closeModal("modal-random-boxes");
+      toast(`已更新随机刷列表（共 ${includedIds.length} 个收纳箱）`);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  document.addEventListener("click", () => {
+    closeBoxContextMenu();
+    closeVideoContextMenu();
+    closeRefreshContextMenu();
+  });
+  window.addEventListener("blur", () => {
+    closeBoxContextMenu();
+    closeVideoContextMenu();
+    closeRefreshContextMenu();
+  });
+  window.addEventListener("resize", () => {
+    closeBoxContextMenu();
+    closeVideoContextMenu();
+    closeRefreshContextMenu();
+  });
+
+  // ========================================================
+  // Video Context Menu & Rename Video (App Alias / Disk Overwrite)
+  // ========================================================
+  let ctxTargetVideo = null;
+  let ctxVideoPlayCb = null;
+  const vCtxMenu = $("video-context-menu");
+  let renamingVideo = null;
+
+  function openVideoContextMenu(video, onPlay, clientX, clientY) {
+    closeBoxContextMenu();
+    closeRefreshContextMenu();
+    ctxTargetVideo = video;
+    ctxVideoPlayCb = onPlay;
+    const favBtn = vCtxMenu.querySelector('[data-vaction="favorite"]');
+    if (favBtn) {
+      favBtn.textContent = video.is_favorite ? "💔 取消收藏" : "⭐ 收藏视频";
+    }
+    const likeBtn = vCtxMenu.querySelector('[data-vaction="like"]');
+    if (likeBtn) {
+      likeBtn.textContent = (video.likes || 0) > 0 ? `❤️ 点赞 +1 (当前 ${video.likes})` : "❤️ 点赞 +1";
+    }
+    const unlikeBtn = vCtxMenu.querySelector('[data-vaction="unlike"]');
+    if (unlikeBtn) {
+      unlikeBtn.classList.toggle("hidden", (video.likes || 0) <= 0);
+    }
+    vCtxMenu.classList.remove("hidden");
+    const rect = vCtxMenu.getBoundingClientRect();
+    const x = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const y = Math.min(clientY, window.innerHeight - rect.height - 8);
+    vCtxMenu.style.left = `${Math.max(8, x)}px`;
+    vCtxMenu.style.top = `${Math.max(8, y)}px`;
+  }
+
+  function closeVideoContextMenu() {
+    ctxTargetVideo = null;
+    ctxVideoPlayCb = null;
+    vCtxMenu.classList.add("hidden");
+  }
+
+  vCtxMenu.querySelectorAll(".ctx-item").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const video = ctxTargetVideo;
+      const playCb = ctxVideoPlayCb;
+      const action = btn.dataset.vaction;
+      closeVideoContextMenu();
+      if (!video) return;
+      if (action === "play" && playCb) {
+        playCb();
+      } else if (action === "mini") {
+        openMiniPlayer(video);
+      } else if (action === "like") {
+        likeVideo(video, 1);
+      } else if (action === "unlike") {
+        likeVideo(video, -1);
+      } else if (action === "favorite") {
+        toggleFavoriteVideo(video);
+      } else if (action === "rename") {
+        openRenameVideoModal(video);
+      } else if (action === "reveal") {
+        api(`/api/video/${video.id}/reveal`, { method: "POST" }).catch((err) => toast(err.message));
+      }
+    };
+  });
+
+  function openRenameVideoModal(video) {
+    if (!video) return;
+    renamingVideo = video;
+    $("rename-video-origin").textContent = `原文件名: ${video.filename}`;
+    $("input-rename-video").value = video.name || "";
+    const defaultMode = state.preferences.rename_mode || "disk";
+    const radio = document.querySelector(`input[name="video-rename-mode"][value="${defaultMode}"]`);
+    if (radio) radio.checked = true;
+    $("btn-restore-video-name").classList.toggle("hidden", !video.has_alias);
+    openModal("modal-rename-video");
+    setTimeout(() => {
+      const inp = $("input-rename-video");
+      inp.focus();
+      inp.select();
+    }, 40);
+  }
+
+  document.querySelectorAll('input[name="video-rename-mode"]').forEach((radio) => {
+    radio.addEventListener("change", (e) => {
+      if (e.target.checked) {
+        savePreference({ rename_mode: e.target.value });
+      }
+    });
+  });
+
+  function _syncRenamedVideoInLists(oldId, updated) {
+    const applyPatch = (v) => {
+      if (!v || v.id !== oldId) return;
+      v.id = updated.new_id;
+      v.name = updated.name;
+      v.original_name = updated.original_name;
+      v.has_alias = updated.has_alias;
+      v.filename = updated.filename;
+      v.path = updated.path;
+      v.thumb_url = updated.thumb_url;
+    };
+    state.gridVideosRaw.forEach(applyPatch);
+    state.gridVideosSorted.forEach(applyPatch);
+    state.globalSearchRaw.forEach(applyPatch);
+    state.globalSearchSorted.forEach(applyPatch);
+    state.favoritesRaw.forEach(applyPatch);
+    state.favoritesSorted.forEach(applyPatch);
+    state.queue.forEach(applyPatch);
+    state.drawerVideos.forEach(applyPatch);
+    Object.values(state.boxCache).forEach((cached) => {
+      if (cached && Array.isArray(cached.videos)) {
+        cached.videos.forEach(applyPatch);
+      }
+    });
+    if (state.currentVideo && state.currentVideo.id === oldId) {
+      applyPatch(state.currentVideo);
+    }
+    if (updated.new_id !== oldId) {
+      state.randomHistory = state.randomHistory.map((id) => (id === oldId ? updated.new_id : id));
+      if (state.videoRotations[oldId] !== undefined) {
+        state.videoRotations[updated.new_id] = state.videoRotations[oldId];
+        delete state.videoRotations[oldId];
+      }
+    }
+  }
+
+  async function submitRenameVideo(newName, mode) {
+    if (!renamingVideo) return;
+    const target = renamingVideo;
+    const oldId = target.id;
+    const isPlayingThis = Boolean(
+      state.playerOpen && state.currentVideo && state.currentVideo.id === oldId
+    );
+    let resumeTime = 0;
+    let wasPaused = false;
+
+    if (mode === "disk" && isPlayingThis) {
+      resumeTime = el.mainVideo.currentTime || 0;
+      wasPaused = el.mainVideo.paused;
+      destroyMediaPipeline();
+    }
+
+    try {
+      const res = await api(`/api/video/${oldId}/rename`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: newName, mode }),
+      });
+      const updated = res.video;
+      _syncRenamedVideoInLists(oldId, updated);
+      closeModal("modal-rename-video");
+
+      if (state.activeView === "box-grid") {
+        applyGridSortAndFilter();
+      } else if (state.activeView === "global-search") {
+        renderGlobalSearchGrid();
+      } else if (state.activeView === "favorites") {
+        renderFavoritesGrid();
+      }
+      if (state.playerOpen && state.drawerOpen) {
+        renderDrawerVideos();
+      }
+
+      if (isPlayingThis) {
+        el.playerVideoTitle.textContent = updated.name;
+        if (mode === "disk") {
+          await playIndex(state.currentIndex);
+          if (resumeTime > 0) {
+            const seekOnce = () => {
+              el.mainVideo.removeEventListener("loadedmetadata", seekOnce);
+              try { el.mainVideo.currentTime = resumeTime; } catch (_) {}
+              if (wasPaused) el.mainVideo.pause();
+            };
+            el.mainVideo.addEventListener("loadedmetadata", seekOnce);
+          }
+        }
+      }
+
+      toast(
+        mode === "disk"
+          ? `已重命名原文件为: ${updated.filename}`
+          : (updated.has_alias ? `已在 App 内命名为: ${updated.name}` : `已恢复原名称: ${updated.name}`)
+      );
+    } catch (err) {
+      toast(err.message);
+      if (mode === "disk" && isPlayingThis) {
+        playIndex(state.currentIndex);
+      }
+    }
+  }
+
+  $("btn-player-rename").onclick = (e) => {
+    e.stopPropagation();
+    if (state.currentVideo) {
+      openRenameVideoModal(state.currentVideo);
+    }
+  };
+
+  $("btn-confirm-rename-video").onclick = () => {
+    const newName = $("input-rename-video").value.trim();
+    const checked = document.querySelector('input[name="video-rename-mode"]:checked');
+    const mode = checked ? checked.value : (state.preferences.rename_mode || "disk");
+    if (!newName) {
+      toast("请输入新的视频名称");
+      return;
+    }
+    savePreference({ rename_mode: mode });
+    submitRenameVideo(newName, mode);
+  };
+
+  $("btn-restore-video-name").onclick = () => {
+    submitRenameVideo("", "app");
+  };
+
+  $("input-rename-video").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("btn-confirm-rename-video").click();
+    }
+  });
+
+  // Changelog Modal
+  $("btn-open-changelog").onclick = async () => {
+    openModal("modal-changelog");
+    $("changelog-content").textContent = "加载中...";
+    try {
+      const res = await api("/api/changelog");
+      $("changelog-content").textContent = res.content || "暂无更新日志";
+    } catch (err) {
+      $("changelog-content").textContent = `加载失败: ${err.message}`;
+    }
+  };
+
+  const BOOT_STARTED_AT = performance.now();
+
+  function dismissSplash(fast = false) {
+    const splash = $("app-splash");
+    if (!splash || splash.dataset.dismissed) return;
+    splash.dataset.dismissed = "1";
+    const minWait = fast ? 220 : 520;
+    const elapsed = performance.now() - BOOT_STARTED_AT;
+    const delay = Math.max(0, minWait - elapsed);
+    setTimeout(() => {
+      splash.classList.add("fade-out");
+      setTimeout(() => splash.remove(), 380);
+    }, delay);
+  }
+
+  async function checkPendingOpenFile() {
+    try {
+      const res = await api(`/api/open-file/pending?after_seq=${state.lastOpenSeq || 0}`);
+      if (res && res.has_new && Array.isArray(res.videos) && res.videos.length) {
+        state.lastOpenSeq = res.seq || state.lastOpenSeq;
+        state.tempBox = {
+          id: "__temp_dir__",
+          name: res.box_name || "当前文件夹",
+          path: res.dir_path || "",
+          video_count: res.videos.length,
+          videos: res.videos,
+          is_temp: true,
+          exists: true,
+          total_size: res.videos.reduce((acc, v) => acc + (v.size || 0), 0),
+          preview_thumbs: res.videos.slice(0, 4).map((v) => v.thumb_url),
+        };
+        openPlayer("__temp_dir__", res.videos, res.start_index || 0, {
+          isRandomFeed: false,
+          forceDrawerClosed: true,
+          externalSession: true,
+        });
+        renderSidebar();
+        renderOverview();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  window.__vbCheckPendingOpen = () => checkPendingOpenFile();
+
+  // Boot: check external opened video in parallel with initial library state so playback & splash finish fast
+  Promise.all([
+    checkPendingOpenFile(),
+    loadInitialState().catch((err) => {
+      toast(`初始化失败: ${err.message}`);
+      return null;
+    }),
+  ]).then(([openedExternal]) => {
+    dismissSplash(Boolean(openedExternal));
+  });
+  setInterval(checkPendingOpenFile, 1800);
+  window.addEventListener("beforeunload", () => {
+    try {
+      navigator.sendBeacon(
+        "/api/media/release",
+        new Blob([JSON.stringify({ all: true })], { type: "application/json" })
+      );
+    } catch (_) {}
+  });
+})();

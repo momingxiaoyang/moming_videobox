@@ -1,0 +1,18 @@
+# Python bytecode & local caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local virtual environments & machine-specific runtime hints
+.venv/
+.venv_mac/
+.win_pythonw.txt
+
+# User personal library data, video paths, thumbnails & HLS cache
+data/
+
+# OS & temporary files
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini

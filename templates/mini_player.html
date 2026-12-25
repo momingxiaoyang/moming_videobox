@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ video_name }} - VideoBox 小窗</title>
+  <script src="/static/vendor/hls.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0b0c10;
+      color: #f3f4f8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none;
+    }
+    .mini-stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+      overflow: hidden;
+    }
+    #mini-video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      transition: transform 0.16s ease;
+    }
+    .mini-top-bar, .mini-bottom-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      z-index: 10;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+    }
+    .mini-stage:hover .mini-top-bar,
+    .mini-stage:hover .mini-bottom-bar,
+    .mini-stage.paused .mini-top-bar,
+    .mini-stage.paused .mini-bottom-bar {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .mini-top-bar {
+      top: 0;
+      padding: 8px 10px 20px;
+      background: linear-gradient(180deg, rgba(0,0,0,0.78) 0%, transparent 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mini-title {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-shadow: 0 1px 4px rgba(0,0,0,0.8);
+      flex: 1;
+    }
+    .mini-top-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .mini-pill {
+      border: 1px solid rgba(255,255,255,0.18);
+      background: rgba(18, 20, 28, 0.72);
+      color: #e8eaef;
+      border-radius: 99px;
+      padding: 3px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+    }
+    .mini-pill:hover { background: rgba(255,255,255,0.16); color: #fff; }
+    .mini-pill.active { background: rgba(254, 44, 85, 0.28); border-color: #fe2c55; color: #fff; }
+    .mini-pill.fav-active { background: rgba(255, 204, 0, 0.22); border-color: #ffcc00; color: #ffd666; }
+
+    .mini-bottom-bar {
+      bottom: 0;
+      padding: 18px 10px 8px;
+      background: linear-gradient(0deg, rgba(0,0,0,0.84) 0%, transparent 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .progress-wrap {
+      width: 100%;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+    }
+    .progress-track {
+      position: relative;
+      width: 100%;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255,255,255,0.22);
+      overflow: hidden;
+    }
+    .progress-wrap:hover .progress-track { height: 6px; }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: #fe2c55;
+      border-radius: 99px;
+    }
+    .ctrl-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ctrl-left, .ctrl-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ctrl-btn {
+      background: none;
+      border: none;
+      color: #fff;
+      font-size: 14px;
+      cursor: pointer;
+      padding: 2px 5px;
+      border-radius: 5px;
+    }
+    .ctrl-btn:hover { background: rgba(255,255,255,0.14); }
+    .time-txt { font-size: 11px; color: rgba(255,255,255,0.85); font-variant-numeric: tabular-nums; }
+    #mini-vol {
+      width: 58px;
+      accent-color: #fe2c55;
+      cursor: pointer;
+    }
+    .mini-loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: rgba(11,12,16,0.75);
+      color: #d6d9e4;
+      font-size: 12px;
+      z-index: 5;
+      pointer-events: none;
+    }
+    .mini-loading.hidden { display: none; }
+    .spinner {
+      width: 24px;
+      height: 24px;
+      border: 2.5px solid rgba(255,255,255,0.18);
+      border-top-color: #fe2c55;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .mini-toast {
+      position: absolute;
+      top: 42px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(20, 22, 32, 0.9);
+      border: 1px solid rgba(255,255,255,0.16);
+      color: #fff;
+      font-size: 11px;
+      padding: 5px 12px;
+      border-radius: 99px;
+      z-index: 20;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="mini-stage" class="mini-stage">
+    <video id="mini-video" playsinline preload="auto"></video>
+    <div id="mini-loading" class="mini-loading">
+      <div class="spinner"></div>
+      <div id="mini-loading-text">正在加载视频...</div>
+    </div>
+
+    <div class="mini-top-bar">
+      <div id="mini-title" class="mini-title">{{ video_name }}</div>
+      <div class="mini-top-actions">
+        <button id="btn-mini-like" class="mini-pill" title="左键点赞 · 右键取消点赞">🤍 0</button>
+        <button id="btn-mini-fav" class="mini-pill" title="收藏/取消收藏">☆</button>
+        <button id="btn-mini-rotate" class="mini-pill" title="旋转 90° (R)">🔄 0°</button>
+        {% if win_id %}
+        <button id="btn-mini-topmost" class="mini-pill" title="窗口置顶">📌 置顶</button>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="mini-bottom-bar">
+      <div id="mini-progress-wrap" class="progress-wrap">
+        <div class="progress-track">
+          <div id="mini-progress-fill" class="progress-fill"></div>
+        </div>
+      </div>
+      <div class="ctrl-row">
+        <div class="ctrl-left">
+          <button id="btn-mini-play" class="ctrl-btn" title="播放/暂停 (空格)">⏸</button>
+          <span id="mini-time" class="time-txt">00:00 / 00:00</span>
+        </div>
+        <div class="ctrl-right">
+          <button id="btn-mini-loop" class="mini-pill active" title="循环播放">🔂 循环</button>
+          <button id="btn-mini-speed" class="mini-pill" title="切换倍速">1x</button>
+          <button id="btn-mini-mute" class="ctrl-btn" title="静音 (M)">🔊</button>
+          <input id="mini-vol" type="range" min="0" max="1" step="0.02" value="0.9" />
+          <button id="btn-mini-fs" class="ctrl-btn" title="全屏 (F)">⛶</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const VIDEO_ID = {{ video_id|tojson }};
+      const WIN_ID = {{ win_id|tojson }};
+      const START_TIME = Number({{ start_time|tojson }}) || 0;
+      const INIT_ROT = Number({{ rotation|tojson }}) || 0;
+      const INIT_SPEED = Number({{ speed|tojson }}) || 1.0;
+      const INIT_VOL = Number({{ volume|tojson }});
+      const INIT_MUTED = Boolean({{ muted|tojson }});
+
+      const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+      let curRot = INIT_ROT;
+      let curStretch = { x: 1.0, y: 1.0 };
+      let curSpeed = INIT_SPEED;
+      let holdBoostSpeed = 2;
+      let durFallback = 0;
+      let isLoop = true;
+      let isTopmost = false;
+      let hls = null;
+      const rightHold = { down: false, longActive: false, timer: null, wasPaused: false };
+
+      const stage = document.getElementById("mini-stage");
+      const videoEl = document.getElementById("mini-video");
+      const loadingEl = document.getElementById("mini-loading");
+      const loadingTxt = document.getElementById("mini-loading-text");
+      const progWrap = document.getElementById("mini-progress-wrap");
+      const progFill = document.getElementById("mini-progress-fill");
+      const timeEl = document.getElementById("mini-time");
+      const btnPlay = document.getElementById("btn-mini-play");
+      const btnLoop = document.getElementById("btn-mini-loop");
+      const btnSpeed = document.getElementById("btn-mini-speed");
+      const btnMute = document.getElementById("btn-mini-mute");
+      const volSlider = document.getElementById("mini-vol");
+      const btnRotate = document.getElementById("btn-mini-rotate");
+      const btnLike = document.getElementById("btn-mini-like");
+      const btnFav = document.getElementById("btn-mini-fav");
+      const btnTopmost = document.getElementById("btn-mini-topmost");
+      const btnFs = document.getElementById("btn-mini-fs");
+
+      function showToast(msg) {
+        const old = stage.querySelector(".mini-toast");
+        if (old) old.remove();
+        const t = document.createElement("div");
+        t.className = "mini-toast";
+        t.textContent = msg;
+        stage.appendChild(t);
+        setTimeout(() => t.remove(), 1800);
+      }
+
+      function fmtDur(sec) {
+        if (!sec || !Number.isFinite(sec)) return "00:00";
+        const s = Math.floor(sec);
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+      }
+
+      function updateViewport() {
+        const cw = stage.clientWidth;
+        const ch = stage.clientHeight;
+        if (!cw || !ch) return;
+        const rot = ((curRot % 360) + 360) % 360;
+        const rightAngle = rot === 90 || rot === 270;
+        const vw = videoEl.videoWidth || 16;
+        const vh = videoEl.videoHeight || 9;
+        const sx = Math.max(0.4, Math.min(2.5, Number(curStretch.x ?? 1.0)));
+        const sy = Math.max(0.4, Math.min(2.5, Number(curStretch.y ?? 1.0)));
+        const vwS = vw * sx;
+        const vhS = vh * sy;
+        const effW = rightAngle ? vhS : vwS;
+        const effH = rightAngle ? vwS : vhS;
+        const fitRatio = Math.min(cw / effW, ch / effH);
+        const targetW = vwS * fitRatio;
+        const targetH = vhS * fitRatio;
+        videoEl.style.width = `${Math.round(targetW)}px`;
+        videoEl.style.height = `${Math.round(targetH)}px`;
+        videoEl.style.objectFit = "fill";
+        videoEl.style.transform = rot ? `rotate(${rot}deg)` : "";
+        btnRotate.textContent = `🔄 ${rot}°`;
+        btnRotate.classList.toggle("active", rot !== 0);
+      }
+
+      function syncVolUI() {
+        const muted = videoEl.muted || videoEl.volume === 0;
+        btnMute.textContent = muted ? "🔇" : "🔊";
+        volSlider.value = muted ? "0" : String(videoEl.volume);
+      }
+
+      function syncSocial(likes, isFav) {
+        btnLike.textContent = `${likes > 0 ? "❤️" : "🤍"} ${likes || 0}`;
+        btnLike.classList.toggle("active", likes > 0);
+        btnFav.textContent = isFav ? "⭐" : "☆";
+        btnFav.classList.toggle("fav-active", Boolean(isFav));
+      }
+
+      async function boot() {
+        videoEl.volume = Number.isFinite(INIT_VOL) ? INIT_VOL : 0.9;
+        videoEl.muted = INIT_MUTED;
+        videoEl.loop = isLoop;
+        syncVolUI();
+        btnSpeed.textContent = `${curSpeed}x`;
+
+        try {
+          const stResp = await fetch("/api/state").then((r) => r.json()).catch(() => null);
+          if (stResp && stResp.preferences && Number(stResp.preferences.long_press_speed) === 3) {
+            holdBoostSpeed = 3;
+          }
+          const resp = await fetch(`/api/video/${VIDEO_ID}/stream-info`);
+          const info = await resp.json();
+          if (!resp.ok) throw new Error(info.error || "加载失败");
+
+          durFallback = info.duration || 0;
+          if (curRot === 0 && info.rotation) {
+            curRot = Number(info.rotation) || 0;
+          }
+          if (info.stretch) {
+            curStretch = {
+              x: Number(info.stretch.x ?? 1.0),
+              y: Number(info.stretch.y ?? 1.0),
+            };
+          }
+          syncSocial(info.likes || 0, Boolean(info.is_favorite));
+          updateViewport();
+
+          const applyStart = () => {
+            if (START_TIME > 0 && Number.isFinite(START_TIME)) {
+              try { videoEl.currentTime = START_TIME; } catch (_) {}
+            }
+            videoEl.playbackRate = curSpeed;
+            videoEl.play().catch(() => {});
+          };
+
+          if (info.direct_play) {
+            videoEl.src = info.raw_url;
+            videoEl.addEventListener("loadedmetadata", applyStart, { once: true });
+          } else if (window.Hls && window.Hls.isSupported()) {
+            loadingTxt.textContent = "正在转码适配...";
+            hls = new window.Hls({ maxBufferLength: 20, enableWorker: true });
+            hls.loadSource(info.hls_url);
+            hls.attachMedia(videoEl);
+            hls.on(window.Hls.Events.MANIFEST_PARSED, applyStart);
+          } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+            videoEl.src = info.hls_url;
+            videoEl.addEventListener("loadedmetadata", applyStart, { once: true });
+          } else {
+            videoEl.src = info.raw_url;
+            videoEl.addEventListener("loadedmetadata", applyStart, { once: true });
+          }
+        } catch (err) {
+          loadingTxt.textContent = err.message || "播放失败";
+        }
+      }
+
+      videoEl.addEventListener("playing", () => {
+        loadingEl.classList.add("hidden");
+        stage.classList.remove("paused");
+        btnPlay.textContent = "⏸";
+      });
+      videoEl.addEventListener("pause", () => {
+        stage.classList.add("paused");
+        btnPlay.textContent = "▶";
+      });
+      videoEl.addEventListener("loadedmetadata", updateViewport);
+      videoEl.addEventListener("timeupdate", () => {
+        const dur = (Number.isFinite(videoEl.duration) && videoEl.duration > 0) ? videoEl.duration : durFallback;
+        const cur = videoEl.currentTime || 0;
+        const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
+        progFill.style.width = `${pct}%`;
+        timeEl.textContent = `${fmtDur(cur)} / ${fmtDur(dur)}`;
+      });
+
+      function togglePlay() {
+        if (videoEl.paused) videoEl.play().catch(() => {});
+        else videoEl.pause();
+      }
+      stage.addEventListener("click", (e) => {
+        if (e.target === stage || e.target === videoEl) togglePlay();
+      });
+      stage.addEventListener("dblclick", (e) => {
+        if (e.target === stage || e.target === videoEl) btnFs.click();
+      });
+      btnPlay.onclick = togglePlay;
+
+      progWrap.addEventListener("click", (e) => {
+        const dur = (Number.isFinite(videoEl.duration) && videoEl.duration > 0) ? videoEl.duration : durFallback;
+        if (!dur) return;
+        const rect = progWrap.getBoundingClientRect();
+        const r = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        videoEl.currentTime = r * dur;
+      });
+
+      btnLoop.onclick = () => {
+        isLoop = !isLoop;
+        videoEl.loop = isLoop;
+        btnLoop.classList.toggle("active", isLoop);
+        showToast(isLoop ? "已开启循环" : "已关闭循环");
+      };
+
+      btnSpeed.onclick = () => {
+        const i = SPEEDS.indexOf(curSpeed);
+        curSpeed = SPEEDS[(i + 1) % SPEEDS.length];
+        videoEl.playbackRate = curSpeed;
+        btnSpeed.textContent = `${curSpeed}x`;
+      };
+
+      btnMute.onclick = () => {
+        videoEl.muted = !videoEl.muted;
+        syncVolUI();
+      };
+      volSlider.addEventListener("input", (e) => {
+        const v = parseFloat(e.target.value);
+        videoEl.volume = v;
+        videoEl.muted = v === 0;
+        syncVolUI();
+      });
+
+      btnRotate.onclick = async () => {
+        curRot = (curRot + 90) % 360;
+        updateViewport();
+        fetch(`/api/video/${VIDEO_ID}/rotation`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rotation: curRot }),
+        }).catch(() => {});
+      };
+
+      let curLikes = 0;
+      let curFav = false;
+      const origSyncSocial = syncSocial;
+      syncSocial = (likes, fav) => {
+        curLikes = likes;
+        curFav = Boolean(fav);
+        origSyncSocial(likes, fav);
+      };
+
+      async function sendLike(delta) {
+        if (delta < 0 && curLikes <= 0) {
+          showToast("当前点赞数为 0");
+          return;
+        }
+        const r = await fetch(`/api/video/${VIDEO_ID}/like`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ delta }),
+        }).then((res) => res.json());
+        syncSocial(r.likes || 0, curFav);
+        showToast(delta < 0 ? `已取消点赞 (${r.likes})` : `已点赞 ❤️ ${r.likes}`);
+      }
+      btnLike.onclick = () => sendLike(1);
+      btnLike.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        sendLike(-1);
+      });
+
+      btnFav.onclick = async () => {
+        const r = await fetch(`/api/video/${VIDEO_ID}/favorite`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        }).then((res) => res.json());
+        syncSocial(curLikes, Boolean(r.is_favorite));
+        showToast(r.is_favorite ? "⭐ 已收藏" : "已取消收藏");
+      };
+
+      if (btnTopmost && WIN_ID) {
+        btnTopmost.onclick = async () => {
+          isTopmost = !isTopmost;
+          btnTopmost.classList.toggle("active", isTopmost);
+          await fetch(`/api/mini-window/${WIN_ID}/topmost`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ on_top: isTopmost }),
+          }).catch(() => {});
+          showToast(isTopmost ? "📌 窗口已置顶" : "已取消置顶");
+        };
+      }
+
+      btnFs.onclick = () => {
+        if (!document.fullscreenElement) stage.requestFullscreen().catch(() => {});
+        else document.exitFullscreen().catch(() => {});
+      };
+
+      function cancelRightHold(restore = true) {
+        if (rightHold.timer) {
+          clearTimeout(rightHold.timer);
+          rightHold.timer = null;
+        }
+        const wasLong = rightHold.longActive;
+        const wasPaused = rightHold.wasPaused;
+        rightHold.down = false;
+        rightHold.longActive = false;
+        rightHold.wasPaused = false;
+        if (wasLong && restore) {
+          videoEl.playbackRate = curSpeed;
+          if (wasPaused && !videoEl.paused) videoEl.pause();
+        }
+      }
+
+      window.addEventListener("blur", () => cancelRightHold(true));
+      window.addEventListener("resize", updateViewport);
+      window.addEventListener("keydown", (e) => {
+        if (e.key === " " || e.code === "Space") { e.preventDefault(); togglePlay(); }
+        else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          if (!rightHold.down) {
+            rightHold.down = true;
+            rightHold.longActive = false;
+            rightHold.wasPaused = videoEl.paused;
+            rightHold.timer = setTimeout(() => {
+              if (!rightHold.down) return;
+              rightHold.longActive = true;
+              if (videoEl.paused) videoEl.play().catch(() => {});
+              videoEl.playbackRate = holdBoostSpeed;
+              showToast(`⚡ 长按 → · ${holdBoostSpeed}x 倍速快进中`);
+            }, 220);
+          }
+        }
+        else if (e.key === "ArrowLeft") videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - 5);
+        else if (e.key === "m" || e.key === "M") btnMute.click();
+        else if (e.key === "r" || e.key === "R") btnRotate.click();
+        else if (e.key === "f" || e.key === "F") btnFs.click();
+        else if (e.key === "Escape" && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      });
+      window.addEventListener("keyup", (e) => {
+        if (e.key === "ArrowRight" && rightHold.down) {
+          e.preventDefault();
+          const wasLong = rightHold.longActive;
+          cancelRightHold(true);
+          if (!wasLong) videoEl.currentTime = (videoEl.currentTime || 0) + 5;
+        }
+      });
+
+      boot();
+    })();
+  </script>
+</body>
+</html>
