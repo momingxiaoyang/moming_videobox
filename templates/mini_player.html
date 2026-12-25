@@ -26,6 +26,13 @@
       background: #000;
       overflow: hidden;
     }
+    body.native-mpv-playing,
+    body.native-mpv-playing .mini-stage {
+      background: rgba(0, 0, 0, 0.002) !important;
+    }
+    body.native-mpv-playing #mini-video {
+      display: none !important;
+    }
     #mini-video {
       width: 100%;
       height: 100%;
@@ -245,6 +252,14 @@
       let isLoop = true;
       let isTopmost = false;
       let hls = null;
+      let nativeMpv = false;
+      let mpvTime = 0;
+      let mpvDur = 0;
+      let mpvPaused = false;
+      let mpvVol = Number.isFinite(INIT_VOL) ? INIT_VOL : 0.9;
+      let mpvMuted = INIT_MUTED;
+      let mpvW = 0;
+      let mpvH = 0;
       const rightHold = { down: false, longActive: false, timer: null, wasPaused: false };
 
       const stage = document.getElementById("mini-stage");
@@ -283,7 +298,60 @@
         return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
       }
 
+      function mpvCtrl(action, extra = {}) {
+        return fetch("/api/mpv/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target: "mini", win_id: WIN_ID, action, ...extra }),
+        }).catch(() => {});
+      }
+
+      window.__vbMpvEvent = (ev) => {
+        if (!ev || !nativeMpv) return;
+        if (ev.type === "ready" || ev.type === "meta") {
+          if (ev.width) mpvW = ev.width;
+          if (ev.height) mpvH = ev.height;
+          if (ev.duration) mpvDur = ev.duration;
+          if (ev.type === "ready") {
+            loadingEl.classList.add("hidden");
+            stage.classList.toggle("paused", mpvPaused);
+            btnPlay.textContent = mpvPaused ? "▶" : "⏸";
+          }
+          updateViewport();
+        } else if (ev.type === "duration") {
+          if (ev.duration) mpvDur = ev.duration;
+        } else if (ev.type === "time") {
+          mpvTime = Number(ev.time || 0);
+          if (ev.duration) mpvDur = ev.duration;
+          const dur = mpvDur || durFallback;
+          const pct = dur > 0 ? Math.min(100, (mpvTime / dur) * 100) : 0;
+          progFill.style.width = `${pct}%`;
+          timeEl.textContent = `${fmtDur(mpvTime)} / ${fmtDur(dur)}`;
+        } else if (ev.type === "pause") {
+          mpvPaused = Boolean(ev.paused);
+          stage.classList.toggle("paused", mpvPaused);
+          btnPlay.textContent = mpvPaused ? "▶" : "⏸";
+        }
+      };
+
       function updateViewport() {
+        btnRotate.textContent = `🔄 ${curRot}°`;
+        btnRotate.classList.toggle("active", curRot !== 0);
+        if (nativeMpv) {
+          const r = stage.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) {
+            mpvCtrl("bounds", { x: r.left, y: r.top, w: r.width, h: r.height, visible: true });
+          }
+          mpvCtrl("viewport", {
+            rotation: ((curRot % 360) + 360) % 360,
+            stretch: curStretch,
+            fit_mode: "contain",
+            video_scale: 1.0,
+            video_w: mpvW,
+            video_h: mpvH,
+          });
+          return;
+        }
         const cw = stage.clientWidth;
         const ch = stage.clientHeight;
         if (!cw || !ch) return;
@@ -309,9 +377,10 @@
       }
 
       function syncVolUI() {
-        const muted = videoEl.muted || videoEl.volume === 0;
+        const vol = nativeMpv ? mpvVol : videoEl.volume;
+        const muted = nativeMpv ? (mpvMuted || mpvVol === 0) : (videoEl.muted || videoEl.volume === 0);
         btnMute.textContent = muted ? "🔇" : "🔊";
-        volSlider.value = muted ? "0" : String(videoEl.volume);
+        volSlider.value = muted ? "0" : String(vol);
       }
 
       function syncSocial(likes, isFav) {
@@ -348,6 +417,44 @@
             };
           }
           syncSocial(info.likes || 0, Boolean(info.is_favorite));
+
+          if (info.native_mpv && WIN_ID) {
+            nativeMpv = true;
+            document.body.classList.add("native-mpv-playing");
+            mpvDur = info.duration || 0;
+            mpvW = info.width || 0;
+            mpvH = info.height || 0;
+            const r = stage.getBoundingClientRect();
+            const loadRes = await fetch("/api/mpv/load", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                target: "mini",
+                win_id: WIN_ID,
+                video_id: VIDEO_ID,
+                start_time: START_TIME,
+                paused: false,
+                speed: curSpeed,
+                volume: mpvVol,
+                muted: mpvMuted,
+                loop: isLoop,
+                rotation: curRot,
+                stretch: curStretch,
+                fit_mode: "contain",
+                video_scale: 1.0,
+                video_w: mpvW,
+                video_h: mpvH,
+                bounds: { x: r.left, y: r.top, w: r.width, h: r.height },
+              }),
+            }).then((r2) => r2.json());
+            if (!loadRes.ok) throw new Error(loadRes.error || "加载失败");
+            loadingEl.classList.add("hidden");
+            stage.classList.remove("paused");
+            btnPlay.textContent = "⏸";
+            updateViewport();
+            return;
+          }
+
           updateViewport();
 
           const applyStart = () => {
@@ -398,6 +505,13 @@
       });
 
       function togglePlay() {
+        if (nativeMpv) {
+          mpvPaused = !mpvPaused;
+          stage.classList.toggle("paused", mpvPaused);
+          btnPlay.textContent = mpvPaused ? "▶" : "⏸";
+          mpvCtrl(mpvPaused ? "pause" : "play");
+          return;
+        }
         if (videoEl.paused) videoEl.play().catch(() => {});
         else videoEl.pause();
       }
@@ -410,16 +524,23 @@
       btnPlay.onclick = togglePlay;
 
       progWrap.addEventListener("click", (e) => {
-        const dur = (Number.isFinite(videoEl.duration) && videoEl.duration > 0) ? videoEl.duration : durFallback;
+        const dur = nativeMpv ? (mpvDur || durFallback) : ((Number.isFinite(videoEl.duration) && videoEl.duration > 0) ? videoEl.duration : durFallback);
         if (!dur) return;
         const rect = progWrap.getBoundingClientRect();
         const r = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-        videoEl.currentTime = r * dur;
+        if (nativeMpv) {
+          mpvTime = r * dur;
+          progFill.style.width = `${r * 100}%`;
+          mpvCtrl("seek", { time: mpvTime, exact: true });
+        } else {
+          videoEl.currentTime = r * dur;
+        }
       });
 
       btnLoop.onclick = () => {
         isLoop = !isLoop;
-        videoEl.loop = isLoop;
+        if (nativeMpv) mpvCtrl("loop", { loop: isLoop });
+        else videoEl.loop = isLoop;
         btnLoop.classList.toggle("active", isLoop);
         showToast(isLoop ? "已开启循环" : "已关闭循环");
       };
@@ -427,18 +548,31 @@
       btnSpeed.onclick = () => {
         const i = SPEEDS.indexOf(curSpeed);
         curSpeed = SPEEDS[(i + 1) % SPEEDS.length];
-        videoEl.playbackRate = curSpeed;
+        if (nativeMpv) mpvCtrl("speed", { speed: curSpeed });
+        else videoEl.playbackRate = curSpeed;
         btnSpeed.textContent = `${curSpeed}x`;
       };
 
       btnMute.onclick = () => {
-        videoEl.muted = !videoEl.muted;
+        if (nativeMpv) {
+          mpvMuted = !mpvMuted;
+          mpvCtrl("mute", { muted: mpvMuted });
+        } else {
+          videoEl.muted = !videoEl.muted;
+        }
         syncVolUI();
       };
       volSlider.addEventListener("input", (e) => {
         const v = parseFloat(e.target.value);
-        videoEl.volume = v;
-        videoEl.muted = v === 0;
+        if (nativeMpv) {
+          mpvVol = v;
+          mpvMuted = v === 0;
+          mpvCtrl("volume", { volume: v });
+          mpvCtrl("mute", { muted: mpvMuted });
+        } else {
+          videoEl.volume = v;
+          videoEl.muted = v === 0;
+        }
         syncVolUI();
       });
 
@@ -504,6 +638,14 @@
       }
 
       btnFs.onclick = () => {
+        if (nativeMpv && WIN_ID) {
+          fetch("/api/window/fullscreen", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ win_id: WIN_ID }),
+          }).catch(() => {});
+          return;
+        }
         if (!document.fullscreenElement) stage.requestFullscreen().catch(() => {});
         else document.exitFullscreen().catch(() => {});
       };
@@ -519,8 +661,16 @@
         rightHold.longActive = false;
         rightHold.wasPaused = false;
         if (wasLong && restore) {
-          videoEl.playbackRate = curSpeed;
-          if (wasPaused && !videoEl.paused) videoEl.pause();
+          if (nativeMpv) {
+            mpvCtrl("speed", { speed: curSpeed });
+            if (wasPaused && !mpvPaused) {
+              mpvPaused = true;
+              mpvCtrl("pause");
+            }
+          } else {
+            videoEl.playbackRate = curSpeed;
+            if (wasPaused && !videoEl.paused) videoEl.pause();
+          }
         }
       }
 
@@ -533,17 +683,28 @@
           if (!rightHold.down) {
             rightHold.down = true;
             rightHold.longActive = false;
-            rightHold.wasPaused = videoEl.paused;
+            rightHold.wasPaused = nativeMpv ? mpvPaused : videoEl.paused;
             rightHold.timer = setTimeout(() => {
               if (!rightHold.down) return;
               rightHold.longActive = true;
-              if (videoEl.paused) videoEl.play().catch(() => {});
-              videoEl.playbackRate = holdBoostSpeed;
+              if (nativeMpv) {
+                if (mpvPaused) {
+                  mpvPaused = false;
+                  mpvCtrl("play");
+                }
+                mpvCtrl("speed", { speed: holdBoostSpeed });
+              } else {
+                if (videoEl.paused) videoEl.play().catch(() => {});
+                videoEl.playbackRate = holdBoostSpeed;
+              }
               showToast(`⚡ 长按 → · ${holdBoostSpeed}x 倍速快进中`);
             }, 220);
           }
         }
-        else if (e.key === "ArrowLeft") videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - 5);
+        else if (e.key === "ArrowLeft") {
+          if (nativeMpv) mpvCtrl("seek_rel", { delta: -5 });
+          else videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - 5);
+        }
         else if (e.key === "m" || e.key === "M") btnMute.click();
         else if (e.key === "r" || e.key === "R") btnRotate.click();
         else if (e.key === "f" || e.key === "F") btnFs.click();
@@ -554,7 +715,10 @@
           e.preventDefault();
           const wasLong = rightHold.longActive;
           cancelRightHold(true);
-          if (!wasLong) videoEl.currentTime = (videoEl.currentTime || 0) + 5;
+          if (!wasLong) {
+            if (nativeMpv) mpvCtrl("seek_rel", { delta: 5 });
+            else videoEl.currentTime = (videoEl.currentTime || 0) + 5;
+          }
         }
       });
 

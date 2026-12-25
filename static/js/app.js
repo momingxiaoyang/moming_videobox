@@ -69,6 +69,8 @@
     currentComments: [],
     hls: null,
     activeHlsVideoId: null,
+    nativeMpvActive: false,
+    mpv: { time: 0, duration: 0, paused: false, width: 0, height: 0, ready: false },
     loadToken: 0,
     wheelLockUntil: 0,
     isDraggingProgress: false,
@@ -464,7 +466,7 @@
     el.sideSpeedBadge.textContent = speedStr;
     el.btnCtrlSpeed.textContent = `${speedStr} 倍速`;
     if (!rightHoldState.longActive) {
-      el.mainVideo.playbackRate = Number(speed) || 1.0;
+      setPlayerSpeed(Number(speed) || 1.0);
     }
 
     el.speedOptionsList.innerHTML = "";
@@ -519,6 +521,11 @@
     // Volume
     el.mainVideo.volume = Number(volume ?? 0.9);
     el.mainVideo.muted = Boolean(muted);
+    if (state.nativeMpvActive) {
+      mpvControl("loop", { loop: play_mode === "loop" });
+      mpvControl("volume", { volume: Number(volume ?? 0.9) });
+      mpvControl("mute", { muted: Boolean(muted) });
+    }
     el.volumeSlider.value = muted ? 0 : Number(volume ?? 0.9);
     el.btnMute.textContent = muted || Number(volume) === 0 ? "🔇" : "🔊";
 
@@ -577,8 +584,148 @@
     });
   }
 
+  let _mpvBoundsRaf = 0;
+  let _mpvViewportTimer = 0;
+  let _mpvDragSeekAt = 0;
+
+  function mpvControl(action, extra = {}) {
+    return api("/api/mpv/control", {
+      method: "POST",
+      body: JSON.stringify({ target: "main", action, ...extra }),
+    }).catch(() => {});
+  }
+
+  function syncMpvBounds() {
+    if (!state.nativeMpvActive || !state.playerOpen || !el.videoContainer) return;
+    if (_mpvBoundsRaf) cancelAnimationFrame(_mpvBoundsRaf);
+    _mpvBoundsRaf = requestAnimationFrame(() => {
+      _mpvBoundsRaf = 0;
+      if (!state.nativeMpvActive || !state.playerOpen) return;
+      const r = el.videoContainer.getBoundingClientRect();
+      if (r.width > 1 && r.height > 1) {
+        mpvControl("bounds", { x: r.left, y: r.top, w: r.width, h: r.height, visible: true });
+      }
+    });
+  }
+
+  function getPlayerTime() {
+    return state.nativeMpvActive ? (Number(state.mpv.time) || 0) : (el.mainVideo.currentTime || 0);
+  }
+
+  function isPlayerPaused() {
+    return state.nativeMpvActive ? Boolean(state.mpv.paused) : el.mainVideo.paused;
+  }
+
+  function setPlayerPlay() {
+    if (state.nativeMpvActive) {
+      state.mpv.paused = false;
+      el.btnPlayPause.textContent = "⏸";
+      mpvControl("play");
+    } else {
+      el.mainVideo.play().catch(() => {});
+    }
+  }
+
+  function setPlayerPause() {
+    if (state.nativeMpvActive) {
+      state.mpv.paused = true;
+      el.btnPlayPause.textContent = "▶";
+      mpvControl("pause");
+    } else {
+      el.mainVideo.pause();
+    }
+  }
+
+  function setPlayerSpeed(spd) {
+    const val = Number(spd) || 1.0;
+    if (state.nativeMpvActive) {
+      mpvControl("speed", { speed: val });
+    } else {
+      el.mainVideo.playbackRate = val;
+    }
+  }
+
+  function seekPlayerTo(sec, exact = true) {
+    const target = Math.max(0, Number(sec) || 0);
+    if (state.nativeMpvActive) {
+      state.mpv.time = target;
+      mpvControl("seek", { time: target, exact: Boolean(exact) });
+    } else {
+      el.mainVideo.currentTime = target;
+    }
+  }
+
+  window.__vbMpvEvent = (ev) => {
+    if (!ev || !state.playerOpen || !state.nativeMpvActive) return;
+    if (ev.type === "ready" || ev.type === "meta") {
+      if (ev.width) state.mpv.width = ev.width;
+      if (ev.height) state.mpv.height = ev.height;
+      if (ev.duration) {
+        state.mpv.duration = ev.duration;
+        el.timeTotal.textContent = formatDuration(ev.duration);
+      }
+      if (ev.type === "ready") {
+        state.mpv.ready = true;
+        el.playerLoading.classList.add("hidden");
+        el.btnPlayPause.textContent = state.mpv.paused ? "▶" : "⏸";
+      }
+      updateVideoViewport();
+    } else if (ev.type === "duration") {
+      if (ev.duration) {
+        state.mpv.duration = ev.duration;
+        el.timeTotal.textContent = formatDuration(ev.duration);
+      }
+    } else if (ev.type === "time") {
+      state.mpv.time = Number(ev.time || 0);
+      if (ev.duration) state.mpv.duration = ev.duration;
+      if (!state.isDraggingProgress) {
+        const dur = getEffectiveDuration();
+        const cur = state.mpv.time;
+        el.timeCurrent.textContent = formatDuration(cur);
+        if (dur > 0) {
+          el.timeTotal.textContent = formatDuration(dur);
+          const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+          el.progressFilled.style.width = `${pct}%`;
+          el.progressThumb.style.left = `${pct}%`;
+        }
+      }
+    } else if (ev.type === "pause") {
+      state.mpv.paused = Boolean(ev.paused);
+      el.btnPlayPause.textContent = state.mpv.paused ? "▶" : "⏸";
+    } else if (ev.type === "ended") {
+      const mode = state.preferences.play_mode;
+      if (mode === "loop") {
+        seekPlayerTo(0, true);
+        setPlayerPlay();
+      } else if (mode === "sequence") {
+        stepVideo(1);
+      } else {
+        state.mpv.paused = true;
+        el.btnPlayPause.textContent = "▶";
+      }
+    }
+  };
+
   function updateVideoViewport() {
     if (!state.playerOpen) return;
+    if (state.nativeMpvActive) {
+      syncMpvBounds();
+      if (_mpvViewportTimer) clearTimeout(_mpvViewportTimer);
+      _mpvViewportTimer = setTimeout(() => {
+        if (!state.nativeMpvActive || !state.playerOpen) return;
+        const vw = state.mpv.width || (state.currentVideo && state.currentVideo.width) || 16;
+        const vh = state.mpv.height || (state.currentVideo && state.currentVideo.height) || 9;
+        mpvControl("viewport", {
+          rotation: ((state.currentRotation || 0) % 360 + 360) % 360,
+          stretch: state.currentStretch || { x: 1.0, y: 1.0 },
+          fit_mode: state.preferences.fit_mode || "contain",
+          video_scale: Math.max(0.5, Math.min(2.0, Number(state.preferences.video_scale ?? 1.0))),
+          video_w: vw,
+          video_h: vh,
+        });
+      }, 16);
+      return;
+    }
     const cw = el.videoContainer.clientWidth;
     const ch = el.videoContainer.clientHeight;
     if (!cw || !ch) return;
@@ -1702,7 +1849,7 @@
     state.randomHistory = [];
     state.randomHistoryPos = -1;
     state.loadToken++;
-    destroyMediaPipeline();
+    destroyMediaPipeline(false);
     el.playerOverlay.classList.add("hidden");
     el.popoverSpeed.classList.add("hidden");
     el.popoverSort.classList.add("hidden");
@@ -1716,7 +1863,7 @@
     }
   }
 
-  function destroyMediaPipeline() {
+  function destroyMediaPipeline(keepMpvSurface = false) {
     if (state.activeHlsVideoId) {
       const releaseVid = state.activeHlsVideoId;
       state.activeHlsVideoId = null;
@@ -1726,6 +1873,11 @@
         body: JSON.stringify({ video_id: releaseVid }),
         keepalive: true,
       }).catch(() => {});
+    }
+    if (state.nativeMpvActive && !keepMpvSurface) {
+      state.nativeMpvActive = false;
+      document.body.classList.remove("native-mpv-playing");
+      mpvControl("stop");
     }
     if (state.hls) {
       try { state.hls.destroy(); } catch (_) {}
@@ -1781,7 +1933,7 @@
       }
     }
 
-    destroyMediaPipeline();
+    destroyMediaPipeline(state.nativeMpvActive);
     el.mainVideo.poster = state.preferences.cover_mode ? getThumbUrl(video) : "";
     state.currentRotation = Number(state.videoRotations[video.id] || 0);
     const savedSt = state.videoStretches[video.id];
@@ -1822,7 +1974,52 @@
       const resTag = info.width && info.height ? ` #${info.width}×${info.height}` : "";
       const codecTag = info.vcodec ? ` #${info.vcodec.toUpperCase()}` : "";
       el.playerMetaTags.textContent = `#${video.ext}${resTag}${codecTag}  #${formatBytes(video.size)}`;
-      el.playerTranscodeBadge.classList.toggle("hidden", info.direct_play);
+      el.playerTranscodeBadge.classList.toggle("hidden", Boolean(info.direct_play || info.native_mpv));
+
+      if (info.native_mpv) {
+        state.nativeMpvActive = true;
+        document.body.classList.add("native-mpv-playing");
+        state.mpv = {
+          time: 0,
+          duration: info.duration || 0,
+          paused: false,
+          width: info.width || 0,
+          height: info.height || 0,
+          ready: false,
+        };
+        const r = el.videoContainer.getBoundingClientRect();
+        await api("/api/mpv/load", {
+          method: "POST",
+          body: JSON.stringify({
+            target: "main",
+            video_id: video.id,
+            start_time: 0,
+            paused: false,
+            speed: Number(state.preferences.speed) || 1.0,
+            volume: Number(state.preferences.volume ?? 0.9),
+            muted: Boolean(state.preferences.muted),
+            loop: state.preferences.play_mode === "loop",
+            rotation: state.currentRotation || 0,
+            stretch: state.currentStretch || { x: 1.0, y: 1.0 },
+            fit_mode: state.preferences.fit_mode || "contain",
+            video_scale: Math.max(0.5, Math.min(2.0, Number(state.preferences.video_scale ?? 1.0))),
+            video_w: info.width || 0,
+            video_h: info.height || 0,
+            bounds: { x: r.left, y: r.top, w: r.width, h: r.height },
+          }),
+        });
+        if (myToken !== state.loadToken || !state.playerOpen) return;
+        el.playerLoading.classList.add("hidden");
+        el.btnPlayPause.textContent = "⏸";
+        syncMpvBounds();
+        return;
+      }
+
+      if (state.nativeMpvActive) {
+        state.nativeMpvActive = false;
+        document.body.classList.remove("native-mpv-playing");
+        mpvControl("stop");
+      }
 
       if (info.direct_play) {
         el.mainVideo.src = info.raw_url;
@@ -1925,11 +2122,11 @@
   }
 
   function togglePlayPause() {
-    if (el.mainVideo.paused) {
-      el.mainVideo.play().catch(() => {});
+    if (isPlayerPaused()) {
+      setPlayerPlay();
       flashCenterIcon("▶");
     } else {
-      el.mainVideo.pause();
+      setPlayerPause();
       flashCenterIcon("⏸");
     }
   }
@@ -1945,7 +2142,7 @@
   }
 
   function setPlaybackSpeed(speed) {
-    el.mainVideo.playbackRate = speed;
+    setPlayerSpeed(speed);
     savePreference({ speed });
   }
 
@@ -2042,6 +2239,11 @@
   });
 
   function getEffectiveDuration() {
+    if (state.nativeMpvActive) {
+      const md = Number(state.mpv.duration || 0);
+      if (md && isFinite(md) && md > 0) return md;
+      return state.durationFallback || 0;
+    }
     const d = el.mainVideo.duration;
     if (d && isFinite(d) && d > 0) return d;
     return state.durationFallback || 0;
@@ -2056,8 +2258,16 @@
     el.progressFilled.style.width = `${ratio * 100}%`;
     el.progressThumb.style.left = `${ratio * 100}%`;
     el.timeCurrent.textContent = formatDuration(targetSec);
-    if (commit && dur > 0) {
-      el.mainVideo.currentTime = targetSec;
+    if (dur > 0) {
+      if (commit) {
+        seekPlayerTo(targetSec, true);
+      } else if (state.nativeMpvActive) {
+        const now = performance.now();
+        if (now - _mpvDragSeekAt >= 45) {
+          _mpvDragSeekAt = now;
+          seekPlayerTo(targetSec, false);
+        }
+      }
     }
   }
 
@@ -3227,8 +3437,8 @@
         return;
       }
       const targetRatio = parseFloat(raw);
-      let vw = el.mainVideo.videoWidth || (state.currentVideo && state.currentVideo.width) || 16;
-      let vh = el.mainVideo.videoHeight || (state.currentVideo && state.currentVideo.height) || 9;
+      let vw = (state.nativeMpvActive ? state.mpv.width : el.mainVideo.videoWidth) || (state.currentVideo && state.currentVideo.width) || 16;
+      let vh = (state.nativeMpvActive ? state.mpv.height : el.mainVideo.videoHeight) || (state.currentVideo && state.currentVideo.height) || 9;
       if (vw <= 0 || vh <= 0) { vw = 16; vh = 9; }
       const natRatio = vw / vh;
       const k = Math.sqrt(targetRatio / natRatio);
@@ -3301,10 +3511,12 @@
   $("btn-mini-window").onclick = (e) => {
     e.stopPropagation();
     if (!state.currentVideo) return;
-    const rect = el.mainVideo.getBoundingClientRect();
-    const curTime = el.mainVideo.currentTime || 0;
-    if (!el.mainVideo.paused) {
-      el.mainVideo.pause();
+    const rect = state.nativeMpvActive
+      ? el.videoContainer.getBoundingClientRect()
+      : el.mainVideo.getBoundingClientRect();
+    const curTime = getPlayerTime();
+    if (!isPlayerPaused()) {
+      setPlayerPause();
     }
     openMiniPlayer(state.currentVideo, {
       start_time: curTime,
@@ -3315,6 +3527,10 @@
   };
 
   async function toggleFullscreen() {
+    if (state.nativeMpvActive) {
+      api("/api/window/fullscreen", { method: "POST" }).catch(() => {});
+      return;
+    }
     try {
       if (!document.fullscreenElement) {
         await el.playerOverlay.requestFullscreen();
@@ -3340,9 +3556,9 @@
     rightHoldState.wasPaused = false;
     if (el.boostBadge) el.boostBadge.classList.add("hidden");
     if (wasLong && restoreVideo) {
-      el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
-      if (wasPaused && !el.mainVideo.paused) {
-        el.mainVideo.pause();
+      setPlayerSpeed(Number(state.preferences.speed) || 1.0);
+      if (wasPaused && !isPlayerPaused()) {
+        setPlayerPause();
       }
     }
   }
@@ -3383,15 +3599,15 @@
       if (!rightHoldState.down) {
         rightHoldState.down = true;
         rightHoldState.longActive = false;
-        rightHoldState.wasPaused = el.mainVideo.paused;
+        rightHoldState.wasPaused = isPlayerPaused();
         rightHoldState.timer = setTimeout(() => {
           if (!rightHoldState.down || !state.playerOpen) return;
           rightHoldState.longActive = true;
           const boost = Number(state.preferences.long_press_speed) === 3 ? 3.0 : 2.0;
-          if (el.mainVideo.paused) {
-            el.mainVideo.play().catch(() => {});
+          if (isPlayerPaused()) {
+            setPlayerPlay();
           }
-          el.mainVideo.playbackRate = boost;
+          setPlayerSpeed(boost);
           if (el.boostBadge) {
             el.boostBadge.textContent = boost >= 3 ? "🚀 长按 → · 3x 倍速快进中" : "⚡ 长按 → · 2x 倍速快进中";
             el.boostBadge.classList.remove("hidden");
@@ -3400,7 +3616,7 @@
       }
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
-      el.mainVideo.currentTime = Math.max(0, (el.mainVideo.currentTime || 0) - 5);
+      seekPlayerTo(Math.max(0, getPlayerTime() - 5), true);
     } else if (e.key === "b" || e.key === "B") {
       toggleDrawer();
     } else if (e.key === "c" || e.key === "C") {
@@ -3433,7 +3649,7 @@
       const wasLong = rightHoldState.longActive;
       cancelRightArrowBoost(true);
       if (!wasLong && state.playerOpen) {
-        el.mainVideo.currentTime = Math.min(getEffectiveDuration(), (el.mainVideo.currentTime || 0) + 5);
+        seekPlayerTo(Math.min(getEffectiveDuration(), getPlayerTime() + 5), true);
       }
     }
   });
@@ -3729,9 +3945,9 @@
     let wasPaused = false;
 
     if (mode === "disk" && isPlayingThis) {
-      resumeTime = el.mainVideo.currentTime || 0;
-      wasPaused = el.mainVideo.paused;
-      destroyMediaPipeline();
+      resumeTime = getPlayerTime();
+      wasPaused = isPlayerPaused();
+      destroyMediaPipeline(false);
     }
 
     try {
@@ -3758,13 +3974,18 @@
         el.playerVideoTitle.textContent = updated.name;
         if (mode === "disk") {
           await playIndex(state.currentIndex);
-          if (resumeTime > 0) {
-            const seekOnce = () => {
-              el.mainVideo.removeEventListener("loadedmetadata", seekOnce);
-              try { el.mainVideo.currentTime = resumeTime; } catch (_) {}
-              if (wasPaused) el.mainVideo.pause();
-            };
-            el.mainVideo.addEventListener("loadedmetadata", seekOnce);
+          if (resumeTime > 0 || wasPaused) {
+            if (state.nativeMpvActive) {
+              if (resumeTime > 0) seekPlayerTo(resumeTime, true);
+              if (wasPaused) setPlayerPause();
+            } else if (resumeTime > 0) {
+              const seekOnce = () => {
+                el.mainVideo.removeEventListener("loadedmetadata", seekOnce);
+                try { el.mainVideo.currentTime = resumeTime; } catch (_) {}
+                if (wasPaused) el.mainVideo.pause();
+              };
+              el.mainVideo.addEventListener("loadedmetadata", seekOnce);
+            }
           }
         }
       }

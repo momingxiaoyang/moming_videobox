@@ -17,6 +17,7 @@ from typing import Optional
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
 from config import BASE_DIR, DATA_DIR, IS_MACOS, IS_WINDOWS, SPEED_OPTIONS
+from mpv_host import mpv_registry
 from storage import LibraryStore, sort_videos
 
 _media_mod = None
@@ -579,6 +580,7 @@ def api_stream_info(video_id: str):
         "acodec": meta.get("acodec", ""),
         "has_audio": meta.get("has_audio", True),
         "direct_play": bool(meta.get("direct_play", False)),
+        "native_mpv": mpv_registry.is_active_backend(),
         "rotation": store.get_video_rotation(video_id),
         "stretch": store.get_video_stretch(video_id),
         "is_favorite": video_id in social["favorites"],
@@ -685,8 +687,14 @@ def api_rename_video(video_id: str):
     new_name = data.get("name", "")
     mode = (data.get("mode") or "app").strip()
     if mode == "disk":
+        old_path = store.get_video_path(video_id)
+        if old_path:
+            try:
+                mpv_registry.release_path(old_path)
+            except Exception:
+                pass
         try:
-            _media().cancel_video_ffmpeg(video_id=video_id, file_path=store.get_video_path(video_id))
+            _media().cancel_video_ffmpeg(video_id=video_id, file_path=old_path)
         except Exception:
             pass
     try:
@@ -702,6 +710,7 @@ def api_rename_video(video_id: str):
 def api_media_release():
     data = request.get_json(silent=True) or {}
     if data.get("all"):
+        mpv_registry.terminate_all()
         killed = _media().kill_all_ffmpeg()
         return jsonify({"ok": True, "killed": killed})
     vid = (data.get("video_id") or "").strip()
@@ -709,6 +718,71 @@ def api_media_release():
     if vid:
         killed = _media().cancel_video_ffmpeg(video_id=vid, file_path=store.get_video_path(vid))
     return jsonify({"ok": True, "killed": killed})
+
+
+@app.route("/api/mpv/status")
+def api_mpv_status():
+    active = mpv_registry.is_active_backend()
+    host = mpv_registry.get_host("main") if active else None
+    return jsonify({
+        "available": active,
+        "attached": bool(host is not None),
+        "state": host.get_snapshot() if host else None,
+    })
+
+
+@app.route("/api/mpv/load", methods=["POST"])
+def api_mpv_load():
+    if not mpv_registry.is_active_backend():
+        return jsonify({"ok": False, "error": "libmpv 不可用"}), 503
+    data = request.get_json(silent=True) or {}
+    target = (data.get("target") or "main").strip()
+    win_id = (data.get("win_id") or "").strip()
+    host_key = win_id if (target == "mini" and win_id) else "main"
+    host = mpv_registry.get_host(host_key)
+    if host is None:
+        return jsonify({"ok": False, "error": "播放宿主未就绪"}), 503
+
+    video_id = (data.get("video_id") or "").strip()
+    file_path = store.get_video_path(video_id)
+    if not file_path or not os.path.isfile(file_path):
+        return jsonify({"ok": False, "error": "视频文件不存在"}), 404
+
+    ok = host.load_file(
+        file_path=file_path,
+        video_id=video_id,
+        start_time=float(data.get("start_time", 0.0) or 0.0),
+        paused=bool(data.get("paused", False)),
+        speed=float(data.get("speed", 1.0) or 1.0),
+        volume=float(data.get("volume", 0.9) if data.get("volume") is not None else 0.9),
+        muted=bool(data.get("muted", False)),
+        loop=bool(data.get("loop", False)),
+        rotation=int(data.get("rotation", 0) or 0),
+        stretch=data.get("stretch"),
+        fit_mode=str(data.get("fit_mode") or "contain"),
+        video_scale=float(data.get("video_scale", 1.0) or 1.0),
+        bounds=data.get("bounds"),
+        video_w=int(data.get("video_w", 0) or 0),
+        video_h=int(data.get("video_h", 0) or 0),
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": "libmpv 加载视频失败"}), 500
+    return jsonify({"ok": True})
+
+
+@app.route("/api/mpv/control", methods=["POST"])
+def api_mpv_control():
+    if not mpv_registry.is_active_backend():
+        return jsonify({"ok": False, "error": "libmpv 不可用"}), 503
+    data = request.get_json(silent=True) or {}
+    target = (data.get("target") or "main").strip()
+    win_id = (data.get("win_id") or "").strip()
+    host_key = win_id if (target == "mini" and win_id) else "main"
+    host = mpv_registry.get_host(host_key)
+    if host is None:
+        return jsonify({"ok": False, "error": "播放宿主未就绪"}), 503
+    action = (data.get("action") or "").strip()
+    return jsonify(host.control(action, data))
 
 
 @app.route("/api/video/<video_id>/raw")
@@ -961,7 +1035,12 @@ def api_open_mini_window():
                         with _mini_windows_lock:
                             _mini_windows[win_id] = w
 
+                        if mpv_registry.is_active_backend():
+                            mini_host = mpv_registry.register_window(win_id, w, initial_visible=True)
+                            w.events.shown += lambda: mini_host.attach()
+
                         def _on_closed():
+                            mpv_registry.remove_host(win_id)
                             with _mini_windows_lock:
                                 _mini_windows.pop(win_id, None)
 
@@ -1042,9 +1121,17 @@ def api_open_file_pending():
 
 @app.route("/api/window/fullscreen", methods=["POST"])
 def api_toggle_fullscreen():
-    if _main_window is not None:
+    data = request.get_json(silent=True) or {}
+    win_id = (data.get("win_id") or "").strip()
+    target_win = None
+    if win_id:
+        with _mini_windows_lock:
+            target_win = _mini_windows.get(win_id)
+    if target_win is None:
+        target_win = _main_window
+    if target_win is not None:
         try:
-            _main_window.toggle_fullscreen()
+            target_win.toggle_fullscreen()
             return jsonify({"ok": True, "handled": "native"})
         except Exception:
             pass
@@ -1099,6 +1186,7 @@ def main() -> None:
     try:
         import webview
 
+        mpv_registry.enable_desktop_mode()
         _main_window = webview.create_window(
             title="视频收纳箱 · 短视频播放器",
             url=url,
@@ -1107,8 +1195,15 @@ def main() -> None:
             min_size=(960, 620),
             background_color="#121318",
         )
-        if IS_WINDOWS:
-            _main_window.events.shown += lambda: _focus_main_window()
+        main_host = mpv_registry.register_window("main", _main_window, initial_visible=False) if mpv_registry.is_active_backend() else None
+
+        def _on_main_shown():
+            if IS_WINDOWS:
+                _focus_main_window()
+            if main_host is not None:
+                main_host.attach()
+
+        _main_window.events.shown += _on_main_shown
         ico_path = BASE_DIR / "static" / "videobox.ico"
         start_kwargs = {}
         if IS_WINDOWS and ico_path.exists():
@@ -1119,6 +1214,10 @@ def main() -> None:
         webbrowser.open(url)
         server_thread.join()
     finally:
+        try:
+            mpv_registry.terminate_all()
+        except Exception:
+            pass
         try:
             _media().kill_all_ffmpeg()
         except Exception:

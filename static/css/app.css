@@ -2359,6 +2359,27 @@ html, body {
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* Native libmpv transparent HUD overlay */
+body.native-mpv-playing,
+body.native-mpv-playing #app,
+body.native-mpv-playing #player-overlay,
+body.native-mpv-playing #player-stage {
+  background: transparent !important;
+}
+
+body.native-mpv-playing #app {
+  visibility: hidden !important;
+}
+
+body.native-mpv-playing #video-container {
+  /* Keep 0.2% alpha hit-testing active in WebView2 while staying visually transparent over libmpv */
+  background: rgba(0, 0, 0, 0.002) !important;
+}
+
+body.native-mpv-playing #main-video {
+  display: none !important;
+}
+
 @media (max-width: 900px) {
   .sidebar {
     width: 190px;

@@ -11,6 +11,12 @@ __pycache__/
 # User personal library data, video paths, thumbnails & HLS cache
 data/
 
+# Portable native media DLLs (downloaded locally, keep repo under GitHub 100MB limit)
+lib/*.dll
+lib/**/*.dll
+lib/*.dylib
+lib/**/*.dylib
+
 # OS & temporary files
 *.tmp
 .DS_Store
