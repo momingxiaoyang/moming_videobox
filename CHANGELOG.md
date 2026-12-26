@@ -4,6 +4,17 @@
 
 ---
 
+## [v4.9.1] 2026-12-26 22:55
+### 修复全屏退出后顶部最小化/最大化/关闭按钮消失问题
+- **WinForms 全屏状态同步竞态修复**（[window_host.py](file:///G:/secert/VideoBox/window_host.py)、[app.py](file:///G:/secert/VideoBox/app.py)）：
+  - 修复 `pywebview` `BrowserForm.toggle_fullscreen()` 退出全屏时先还原窗口再置回 `is_fullscreen = False` 导致 `Resize` 事件将 `html.is-fullscreen` 误锁死为 `true`、进而隐藏顶部标题栏及右上角三枚交互键（`— □ ×`）的缺陷。
+  - 新增 `toggle_window_fullscreen(target_win, mode)`：进入全屏前清零 `MaximizedBounds` 确保全屏贴边覆盖，并在切换完成后读取权威窗口状态回写前端及直接返回 HTTP JSON，同时为 `Resize` 回调补充 `140ms` 二次校准。
+- **播放返回、Esc 键与样式双重兜底**（[app.js](file:///G:/secert/VideoBox/static/js/app.js)、[app.css](file:///G:/secert/VideoBox/static/css/app.css)）：
+  - 修复原生 `libmpv` 全屏下按 `Esc` 未触发退出原生全屏而直接退回收纳箱首页导致标题栏丢失的问题；现支持 `Esc` 优先退出原生/HTML5 全屏，且 `closePlayer()` 返回首页及非播放态按 `Esc` 均会自动恢复窗口与标题栏显示。
+  - 将全屏隐藏标题栏的 CSS 规则严格限定为 `html.desktop-frameless.is-fullscreen body.player-open .app-titlebar`，确保收纳箱列表界面永远完整显示顶部最小化/最大化/关闭按钮。
+
+---
+
 ## [v4.9] 2026-12-26 21:25
 ### 全面性能优化、播放功能补全与工程重构
 - **绿色便携包瘦身 ~100 MB & 缓存自动回收**：

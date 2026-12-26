@@ -147,17 +147,38 @@ def apply_frameless_chrome(win_obj, is_main: bool = True) -> None:
                 if not getattr(form, "_vb_chrome_bound", False):
                     form._vb_chrome_bound = True
 
-                    def _on_win_resize(_s, _e):
+                    def _sync_chrome_state():
                         try:
                             is_fs = bool(getattr(form, "is_fullscreen", False))
                             is_max = (form.WindowState == WinForms.FormWindowState.Maximized) and not is_fs
+                            js = f"window.__vbSetWinChromeState && window.__vbSetWinChromeState({str(is_max).lower()}, {str(is_fs).lower()})"
+                            threading.Thread(target=lambda: safe_eval_js(win_obj, js), daemon=True).start()
+                        except Exception:
+                            pass
+
+                    def _on_win_resize(_s, _e):
+                        try:
+                            if getattr(form, "_vb_in_fs_toggle", False):
+                                return
+                            is_fs = bool(getattr(form, "is_fullscreen", False))
                             if not is_fs:
                                 wa_cur = WinForms.Screen.FromControl(form).WorkingArea
                                 target_rect = Rectangle(0, 0, wa_cur.Width, wa_cur.Height)
                                 if form.MaximizedBounds != target_rect:
                                     form.MaximizedBounds = target_rect
-                            js = f"window.__vbSetWinChromeState && window.__vbSetWinChromeState({str(is_max).lower()}, {str(is_fs).lower()})"
-                            threading.Thread(target=lambda: safe_eval_js(win_obj, js), daemon=True).start()
+                            _sync_chrome_state()
+                            # Re-verify after WinForms toggle_fullscreen completes its property flip
+                            def _late_sync():
+                                try:
+                                    if getattr(form, "_vb_in_fs_toggle", False):
+                                        return
+                                    if form.InvokeRequired:
+                                        form.Invoke(Action(_sync_chrome_state))
+                                    else:
+                                        _sync_chrome_state()
+                                except Exception:
+                                    pass
+                            threading.Timer(0.14, _late_sync).start()
                         except Exception:
                             pass
 
@@ -258,3 +279,89 @@ def perform_window_action(target_win, action: str, edge: str = "") -> Dict[str, 
         return result
     except Exception:
         return {"ok": False, "code": 500}
+
+
+def toggle_window_fullscreen(target_win, mode: str = "toggle") -> Dict[str, Any]:
+    """Toggle/enter/exit WinForms fullscreen without leaving stale JS fullscreen state."""
+    if target_win is None:
+        return {"ok": False, "handled": "browser"}
+    mode_norm = (mode or "toggle").strip().lower()
+    if not IS_WINDOWS:
+        try:
+            target_win.toggle_fullscreen()
+            return {"ok": True, "handled": "native"}
+        except Exception:
+            return {"ok": False, "handled": "browser"}
+    try:
+        import webview.platforms.winforms as wf
+        import System.Windows.Forms as WinForms
+        from System import Action
+        from System.Drawing import Rectangle
+
+        form = wf.BrowserView.instances.get(target_win.uid)
+        if form is None:
+            target_win.toggle_fullscreen()
+            return {"ok": True, "handled": "native"}
+
+        state: Dict[str, Any] = {"toggled": False, "is_fullscreen": False, "is_maximized": False}
+
+        def _pre():
+            try:
+                cur_fs = bool(getattr(form, "is_fullscreen", False))
+                should_toggle = (
+                    mode_norm == "toggle"
+                    or (mode_norm == "enter" and not cur_fs)
+                    or (mode_norm == "exit" and cur_fs)
+                )
+                state["toggled"] = should_toggle
+                if should_toggle:
+                    form._vb_in_fs_toggle = True
+                    if not cur_fs:
+                        form.MaximizedBounds = Rectangle.Empty
+                else:
+                    state["is_fullscreen"] = cur_fs
+                    state["is_maximized"] = (form.WindowState == WinForms.FormWindowState.Maximized) and not cur_fs
+            except Exception:
+                pass
+
+        if form.InvokeRequired:
+            form.Invoke(Action(_pre))
+        else:
+            _pre()
+
+        if state["toggled"]:
+            try:
+                target_win.toggle_fullscreen()
+            finally:
+                def _post():
+                    try:
+                        form._vb_in_fs_toggle = False
+                        is_fs = bool(getattr(form, "is_fullscreen", False))
+                        is_max = (form.WindowState == WinForms.FormWindowState.Maximized) and not is_fs
+                        if not is_fs:
+                            wa = WinForms.Screen.FromControl(form).WorkingArea
+                            form.MaximizedBounds = Rectangle(0, 0, wa.Width, wa.Height)
+                        state["is_fullscreen"] = is_fs
+                        state["is_maximized"] = is_max
+                    except Exception:
+                        pass
+
+                if form.InvokeRequired:
+                    form.Invoke(Action(_post))
+                else:
+                    _post()
+
+        js = f"window.__vbSetWinChromeState && window.__vbSetWinChromeState({str(state['is_maximized']).lower()}, {str(state['is_fullscreen']).lower()})"
+        threading.Thread(target=lambda: safe_eval_js(target_win, js), daemon=True).start()
+        return {
+            "ok": True,
+            "handled": "native",
+            "is_fullscreen": state["is_fullscreen"],
+            "is_maximized": state["is_maximized"],
+        }
+    except Exception:
+        try:
+            target_win.toggle_fullscreen()
+            return {"ok": True, "handled": "native"}
+        except Exception:
+            return {"ok": False, "handled": "browser"}

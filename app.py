@@ -38,6 +38,7 @@ from window_host import (
     focus_main_window as _win_focus_main,
     perform_window_action,
     set_windows_app_id as _set_windows_app_id,
+    toggle_window_fullscreen,
 )
 
 _media_mod = None
@@ -1356,11 +1357,9 @@ def api_toggle_fullscreen():
     if target_win is None:
         target_win = _main_window
     if target_win is not None:
-        try:
-            target_win.toggle_fullscreen()
-            return jsonify({"ok": True, "handled": "native"})
-        except Exception:
-            pass
+        res = toggle_window_fullscreen(target_win, mode=str(data.get("action") or "toggle"))
+        if res.get("ok"):
+            return jsonify(res)
     return jsonify({"ok": True, "handled": "browser"})
 
 

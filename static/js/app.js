@@ -1994,6 +1994,7 @@
       state.randomHistory = [];
       state.randomHistoryPos = -1;
     }
+    document.body.classList.add("player-open");
     el.playerOverlay.classList.remove("hidden");
     playIndex(state.currentIndex);
 
@@ -2121,6 +2122,7 @@
     destroyMediaPipeline(false);
     resetAbLoop(false);
     if (window.VideoBoxWindow) window.VideoBoxWindow.updateTitlebarText("VideoBox · 视频收纳箱");
+    document.body.classList.remove("player-open");
     el.playerOverlay.classList.add("hidden");
     el.popoverSpeed.classList.add("hidden");
     el.popoverSort.classList.add("hidden");
@@ -2128,6 +2130,9 @@
     el.popoverFit.classList.add("hidden");
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
+    }
+    if (document.documentElement.classList.contains("is-fullscreen")) {
+      toggleFullscreen("exit");
     }
     if (state.externalSession && state.tempBox) {
       openBoxGrid(state.tempBox.id);
@@ -4214,22 +4219,54 @@
     });
   };
 
-  async function toggleFullscreen() {
+  async function toggleFullscreen(mode = "toggle") {
+    const action = typeof mode === "string" ? mode : "toggle";
+    if (action === "exit") {
+      if (document.fullscreenElement) {
+        try { await document.exitFullscreen(); } catch (_) {}
+      }
+      if (window.__VB_DESKTOP_FRAMELESS__ || state.nativeMpvActive || document.documentElement.classList.contains("is-fullscreen")) {
+        const res = await api("/api/window/fullscreen", {
+          method: "POST",
+          body: JSON.stringify({ action: "exit" }),
+        }).catch(() => null);
+        if (window.__vbSetWinChromeState) {
+          const isMax = res && typeof res.is_maximized === "boolean"
+            ? res.is_maximized
+            : document.documentElement.classList.contains("is-maximized");
+          const isFs = res && typeof res.is_fullscreen === "boolean" ? res.is_fullscreen : false;
+          window.__vbSetWinChromeState(isMax, isFs);
+        }
+      }
+      return;
+    }
     if (state.nativeMpvActive) {
-      api("/api/window/fullscreen", { method: "POST" }).catch(() => {});
+      const res = await api("/api/window/fullscreen", {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      }).catch(() => null);
+      if (res && window.__vbSetWinChromeState && typeof res.is_fullscreen === "boolean") {
+        window.__vbSetWinChromeState(res.is_maximized, res.is_fullscreen);
+      }
       return;
     }
     try {
       if (!document.fullscreenElement) {
-        await el.playerOverlay.requestFullscreen();
-      } else {
+        if (action !== "exit") await el.playerOverlay.requestFullscreen();
+      } else if (action !== "enter") {
         await document.exitFullscreen();
       }
     } catch (_) {
-      api("/api/window/fullscreen", { method: "POST" }).catch(() => {});
+      const res = await api("/api/window/fullscreen", {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      }).catch(() => null);
+      if (res && window.__vbSetWinChromeState && typeof res.is_fullscreen === "boolean") {
+        window.__vbSetWinChromeState(res.is_maximized, res.is_fullscreen);
+      }
     }
   }
-  $("btn-fullscreen").onclick = toggleFullscreen;
+  $("btn-fullscreen").onclick = () => toggleFullscreen("toggle");
 
   // Keyboard shortcuts (ArrowRight tap = +5s seek; ArrowRight long-press = 2x/3x speed boost)
   function cancelRightArrowBoost(restoreVideo = true) {
@@ -4271,7 +4308,13 @@
     }
 
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
-    if (!state.playerOpen) return;
+    if (!state.playerOpen) {
+      if (e.key === "Escape" && (document.fullscreenElement || document.documentElement.classList.contains("is-fullscreen"))) {
+        e.preventDefault();
+        toggleFullscreen("exit");
+      }
+      return;
+    }
 
     if (e.key === " " || e.code === "Space") {
       e.preventDefault();
@@ -4325,8 +4368,8 @@
           (el.popoverDenoise && !el.popoverDenoise.classList.contains("hidden")) ||
           (el.popoverTracks && !el.popoverTracks.classList.contains("hidden"))) {
         hideAllPopovers();
-      } else if (document.fullscreenElement) {
-        document.exitFullscreen().catch(() => {});
+      } else if (document.fullscreenElement || document.documentElement.classList.contains("is-fullscreen")) {
+        toggleFullscreen("exit");
       } else {
         closePlayer();
       }

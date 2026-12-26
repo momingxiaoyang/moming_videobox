@@ -183,7 +183,7 @@ html.desktop-frameless.is-fullscreen .win-resize-edges {
   display: none;
 }
 
-html.desktop-frameless.is-fullscreen .app-titlebar {
+html.desktop-frameless.is-fullscreen body.player-open .app-titlebar {
   display: none;
 }
 
