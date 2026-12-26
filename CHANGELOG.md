@@ -4,6 +4,16 @@
 
 ---
 
+## [v4.9.2] 2026-12-26 23:05
+### 修复单击窗口边缘/标题栏后窗口粘连跟随鼠标移动问题
+- **按住移动门槛识别（避免单击误触发 Win32 拖拽/缩放）**（[vb_window.js](file:///G:/secert/VideoBox/static/js/vb_window.js)、[mini_player.html](file:///G:/secert/VideoBox/templates/mini_player.html)）：
+  - 新增统一手势绑定 `bindPointerGesture()`：在主窗口与多开小窗的 `8` 向边缘缩放热区及标题栏拖拽区，必须按住左键并移动超过阈值（边缘 `2px`、标题栏 `4px`）才会发起原生窗口拖拽/缩放，单纯鼠标左键单击不会再进入缩放或拖拽。
+- **Win32 物理按键与真实坐标校验兜底**（[window_host.py](file:///G:/secert/VideoBox/window_host.py)）：
+  - 在 `perform_window_action` 执行 `"drag"` / `"resize"` 前通过 `GetAsyncKeyState`（兼容左右手鼠标主按键切换 `SM_SWAPBUTTON`）校验物理鼠标主键是否仍处于按住状态；若按键已松开则直接忽略，不再投递 `WM_NCLBUTTONDOWN`（`0x00A1`）导致模态缩放循环锁死鼠标。
+  - 为 `PostMessageW(0x00A1)` 补充通过 `GetCursorPos` 获取的真实屏幕坐标 `lParam`（替换原先的 `0`），使边缘拖拽缩放手感和位置完全跟手准确。
+
+---
+
 ## [v4.9.1] 2026-12-26 22:55
 ### 修复全屏退出后顶部最小化/最大化/关闭按钮消失问题
 - **WinForms 全屏状态同步竞态修复**（[window_host.py](file:///G:/secert/VideoBox/window_host.py)、[app.py](file:///G:/secert/VideoBox/app.py)）：

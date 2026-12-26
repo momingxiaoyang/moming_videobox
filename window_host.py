@@ -4,11 +4,32 @@ Desktop Window Host Helpers (Windows Win32/WinForms Dark Frameless Chrome + macO
 
 from __future__ import annotations
 
+import ctypes
 import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from config import BASE_DIR, IS_MACOS, IS_WINDOWS
+
+
+class _WinPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+def _is_primary_mouse_down(user32) -> bool:
+    try:
+        swapped = bool(user32.GetSystemMetrics(23))  # SM_SWAPBUTTON
+        vk = 0x02 if swapped else 0x01  # VK_RBUTTON : VK_LBUTTON
+        return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+    except Exception:
+        return True
+
+
+def _cursor_lparam(user32) -> int:
+    pt = _WinPoint()
+    if user32.GetCursorPos(ctypes.byref(pt)):
+        return ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+    return 0
 
 _HT_RESIZE_MAP = {
     "w": 10,   # HTLEFT
@@ -249,6 +270,7 @@ def perform_window_action(target_win, action: str, edge: str = "") -> Dict[str, 
 
         def _exec():
             try:
+                user32 = ctypes.windll.user32
                 hwnd = int(form.Handle.ToInt64())
                 if action == "minimize":
                     form.WindowState = WinForms.FormWindowState.Minimized
@@ -264,14 +286,18 @@ def perform_window_action(target_win, action: str, edge: str = "") -> Dict[str, 
                 elif action == "close":
                     form.Close()
                 elif action == "drag":
-                    if form.WindowState == WinForms.FormWindowState.Normal:
-                        ctypes.windll.user32.ReleaseCapture()
-                        ctypes.windll.user32.PostMessageW(hwnd, 0x00A1, 2, 0)
+                    if form.WindowState == WinForms.FormWindowState.Normal and _is_primary_mouse_down(user32):
+                        user32.ReleaseCapture()
+                        user32.PostMessageW(hwnd, 0x00A1, 2, _cursor_lparam(user32))
+                    else:
+                        result["ignored"] = True
                 elif action == "resize":
                     ht = _HT_RESIZE_MAP.get((edge or "").strip().lower())
-                    if ht and form.WindowState == WinForms.FormWindowState.Normal:
-                        ctypes.windll.user32.ReleaseCapture()
-                        ctypes.windll.user32.PostMessageW(hwnd, 0x00A1, ht, 0)
+                    if ht and form.WindowState == WinForms.FormWindowState.Normal and _is_primary_mouse_down(user32):
+                        user32.ReleaseCapture()
+                        user32.PostMessageW(hwnd, 0x00A1, ht, _cursor_lparam(user32))
+                    else:
+                        result["ignored"] = True
             except Exception:
                 pass
 

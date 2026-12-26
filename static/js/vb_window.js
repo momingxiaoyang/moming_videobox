@@ -11,7 +11,59 @@
     }).then((r) => r.json()).catch(() => null);
   }
 
+  function bindPointerGesture(targetEl, thresholdPx, onTrigger) {
+    if (!targetEl || typeof onTrigger !== "function") return;
+    targetEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.detail > 1) return;
+      e.preventDefault();
+      const pointerId = e.pointerId;
+      const startX = e.screenX;
+      const startY = e.screenY;
+      let done = false;
+
+      try {
+        if (targetEl.setPointerCapture) targetEl.setPointerCapture(pointerId);
+      } catch (_) {}
+
+      const cleanup = () => {
+        done = true;
+        targetEl.removeEventListener("pointermove", onMove);
+        targetEl.removeEventListener("pointerup", onEnd);
+        targetEl.removeEventListener("pointercancel", onEnd);
+        targetEl.removeEventListener("lostpointercapture", onEnd);
+        try {
+          if (targetEl.hasPointerCapture && targetEl.hasPointerCapture(pointerId)) {
+            targetEl.releasePointerCapture(pointerId);
+          }
+        } catch (_) {}
+      };
+
+      const onMove = (ev) => {
+        if (done || ev.pointerId !== pointerId) return;
+        if ((ev.buttons & 1) !== 1) {
+          cleanup();
+          return;
+        }
+        if (Math.abs(ev.screenX - startX) >= thresholdPx || Math.abs(ev.screenY - startY) >= thresholdPx) {
+          cleanup();
+          onTrigger();
+        }
+      };
+
+      const onEnd = (ev) => {
+        if (done || (ev.pointerId !== undefined && ev.pointerId !== pointerId)) return;
+        cleanup();
+      };
+
+      targetEl.addEventListener("pointermove", onMove);
+      targetEl.addEventListener("pointerup", onEnd);
+      targetEl.addEventListener("pointercancel", onEnd);
+      targetEl.addEventListener("lostpointercapture", onEnd);
+    });
+  }
+
   window.VideoBoxWindow = {
+    bindPointerGesture,
     updateTitlebarText(text) {
       const t = document.getElementById("win-titlebar-text");
       if (t) t.textContent = text || "VideoBox · 视频收纳箱";
@@ -40,9 +92,7 @@
 
       const tbDrag = document.getElementById("win-titlebar-drag");
       if (tbDrag) {
-        tbDrag.addEventListener("mousedown", (e) => {
-          if (e.button === 0 && e.detail === 1) sendWinAction("drag");
-        });
+        bindPointerGesture(tbDrag, 4, () => sendWinAction("drag"));
         tbDrag.addEventListener("dblclick", (e) => {
           if (e.button === 0) sendWinAction("toggle_maximize");
         });
@@ -55,12 +105,7 @@
       if (bCls) bCls.onclick = () => sendWinAction("close");
 
       document.querySelectorAll("#win-resize-edges [data-edge]").forEach((edgeEl) => {
-        edgeEl.addEventListener("mousedown", (e) => {
-          if (e.button === 0) {
-            e.preventDefault();
-            sendWinAction("resize", { edge: edgeEl.dataset.edge });
-          }
-        });
+        bindPointerGesture(edgeEl, 2, () => sendWinAction("resize", { edge: edgeEl.dataset.edge }));
       });
     },
   };

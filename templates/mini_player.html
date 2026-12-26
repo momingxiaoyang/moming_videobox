@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{ video_name }} - VideoBox 小窗</title>
   <script src="/static/vendor/hls.min.js"></script>
+  <script src="/static/js/vb_window.js?v=4.9.2"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -863,11 +864,10 @@
           body: JSON.stringify({ target: "mini", win_id: WIN_ID, action, ...extra }),
         }).catch(() => {});
 
+        const bindGesture = window.VideoBoxWindow && window.VideoBoxWindow.bindPointerGesture;
         const miniTitle = document.getElementById("mini-title");
         if (miniTitle) {
-          miniTitle.addEventListener("mousedown", (e) => {
-            if (e.button === 0 && e.detail === 1) sendMiniWin("drag");
-          });
+          if (bindGesture) bindGesture(miniTitle, 4, () => sendMiniWin("drag"));
           miniTitle.addEventListener("dblclick", (e) => {
             if (e.button === 0) sendMiniWin("toggle_maximize");
           });
@@ -877,12 +877,7 @@
         if (bMin) bMin.onclick = () => sendMiniWin("minimize");
         if (bCls) bCls.onclick = () => sendMiniWin("close");
         document.querySelectorAll("#mini-resize-edges [data-edge]").forEach((elEdge) => {
-          elEdge.addEventListener("mousedown", (e) => {
-            if (e.button === 0) {
-              e.preventDefault();
-              sendMiniWin("resize", { edge: elEdge.dataset.edge });
-            }
-          });
+          if (bindGesture) bindGesture(elEdge, 2, () => sendMiniWin("resize", { edge: elEdge.dataset.edge }));
         });
       }
 
