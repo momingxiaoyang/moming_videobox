@@ -1,0 +1,260 @@
+"""
+Desktop Window Host Helpers (Windows Win32/WinForms Dark Frameless Chrome + macOS Dark Appearance).
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from config import BASE_DIR, IS_MACOS, IS_WINDOWS
+
+_HT_RESIZE_MAP = {
+    "w": 10,   # HTLEFT
+    "e": 11,   # HTRIGHT
+    "n": 12,   # HTTOP
+    "nw": 13,  # HTTOPLEFT
+    "ne": 14,  # HTTOPRIGHT
+    "s": 15,   # HTBOTTOM
+    "sw": 16,  # HTBOTTOMLEFT
+    "se": 17,  # HTBOTTOMRIGHT
+}
+
+
+def set_windows_app_id() -> None:
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VideoBox.Desktop.Player.v4")
+    except Exception:
+        pass
+
+
+def safe_eval_js(win_obj, script: str) -> None:
+    if win_obj is None:
+        return
+    try:
+        win_obj.evaluate_js(script)
+    except Exception:
+        pass
+
+
+def apply_window_icon(win_obj) -> None:
+    if not IS_WINDOWS or win_obj is None:
+        return
+    ico_path = BASE_DIR / "static" / "videobox.ico"
+    if not ico_path.is_file():
+        return
+    try:
+        import ctypes
+        import webview.platforms.winforms as wf
+        from System import Action
+        from System.Drawing import Icon
+
+        form = wf.BrowserView.instances.get(win_obj.uid)
+        if form is None:
+            return
+
+        def _set():
+            try:
+                ico = Icon(str(ico_path))
+                form.ShowIcon = True
+                form.ShowInTaskbar = True
+                form.Icon = ico
+                hwnd = int(form.Handle.ToInt64())
+                big_h = ctypes.windll.user32.LoadImageW(None, str(ico_path), 1, 48, 48, 0x0010)
+                small_h = ctypes.windll.user32.LoadImageW(None, str(ico_path), 1, 16, 16, 0x0010)
+                if big_h:
+                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 1, big_h)
+                if small_h:
+                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 0, small_h)
+            except Exception:
+                pass
+
+        if form.InvokeRequired:
+            form.Invoke(Action(_set))
+        else:
+            _set()
+    except Exception:
+        pass
+
+
+def apply_macos_dark_chrome(win_obj) -> None:
+    """Apply Dark Aqua appearance on macOS desktop windows when PyObjC/AppKit is present."""
+    if not IS_MACOS or win_obj is None:
+        return
+    try:
+        import AppKit  # type: ignore
+
+        app_inst = AppKit.NSApplication.sharedApplication()
+        dark = AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameDarkAqua)
+        if dark is not None:
+            app_inst.setAppearance_(dark)
+            for ns_win in app_inst.windows():
+                try:
+                    ns_win.setAppearance_(dark)
+                    ns_win.setTitlebarAppearsTransparent_(True)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def apply_frameless_chrome(win_obj, is_main: bool = True) -> None:
+    """Apply dark DWM attributes, rounded corners, taskbar styles, and taskbar-safe maximize bounds."""
+    if IS_MACOS:
+        apply_macos_dark_chrome(win_obj)
+        return
+    if not IS_WINDOWS or win_obj is None:
+        return
+    try:
+        import ctypes
+        import webview.platforms.winforms as wf
+        import System.Windows.Forms as WinForms
+        from System import Action
+        from System.Drawing import Color, Rectangle
+
+        form = wf.BrowserView.instances.get(win_obj.uid)
+        if form is None:
+            return
+
+        dwmapi = ctypes.windll.dwmapi
+        user32 = ctypes.windll.user32
+
+        def _apply():
+            try:
+                form.BackColor = Color.FromArgb(11, 13, 20)
+                hwnd = int(form.Handle.ToInt64())
+
+                dark = ctypes.c_int(1)
+                for attr in (20, 19):
+                    dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), ctypes.c_uint(attr), ctypes.byref(dark), 4)
+
+                corner = ctypes.c_int(2)  # DWMWCP_ROUND (Win11)
+                dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), ctypes.c_uint(33), ctypes.byref(corner), 4)
+                border_col = ctypes.c_int(0x003B2824)
+                dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), ctypes.c_uint(34), ctypes.byref(border_col), 4)
+
+                style = user32.GetWindowLongW(hwnd, -16)  # GWL_STYLE
+                user32.SetWindowLongW(hwnd, -16, style | 0x00030000 | 0x00080000)
+
+                if not bool(getattr(form, "is_fullscreen", False)):
+                    wa = WinForms.Screen.FromControl(form).WorkingArea
+                    form.MaximizedBounds = Rectangle(0, 0, wa.Width, wa.Height)
+
+                if not getattr(form, "_vb_chrome_bound", False):
+                    form._vb_chrome_bound = True
+
+                    def _on_win_resize(_s, _e):
+                        try:
+                            is_fs = bool(getattr(form, "is_fullscreen", False))
+                            is_max = (form.WindowState == WinForms.FormWindowState.Maximized) and not is_fs
+                            if not is_fs:
+                                wa_cur = WinForms.Screen.FromControl(form).WorkingArea
+                                target_rect = Rectangle(0, 0, wa_cur.Width, wa_cur.Height)
+                                if form.MaximizedBounds != target_rect:
+                                    form.MaximizedBounds = target_rect
+                            js = f"window.__vbSetWinChromeState && window.__vbSetWinChromeState({str(is_max).lower()}, {str(is_fs).lower()})"
+                            threading.Thread(target=lambda: safe_eval_js(win_obj, js), daemon=True).start()
+                        except Exception:
+                            pass
+
+                    form.Resize += _on_win_resize
+            except Exception:
+                pass
+
+        if form.InvokeRequired:
+            form.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
+def focus_main_window(win_obj) -> None:
+    if win_obj is None:
+        return
+    try:
+        win_obj.restore()
+    except Exception:
+        pass
+    try:
+        win_obj.show()
+    except Exception:
+        pass
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            import webview.platforms.winforms as wf
+            form = wf.BrowserView.instances.get(win_obj.uid)
+            if form is not None:
+                from System import Action
+
+                def _bring_front():
+                    try:
+                        hwnd = int(form.Handle.ToInt64())
+                        user32 = ctypes.windll.user32
+                        if user32.IsIconic(hwnd):
+                            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        else:
+                            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                        form.Activate()
+                        user32.SetForegroundWindow(hwnd)
+                    except Exception:
+                        pass
+
+                form.Invoke(Action(_bring_front))
+        except Exception:
+            pass
+
+
+def perform_window_action(target_win, action: str, edge: str = "") -> Dict[str, Any]:
+    if target_win is None or not IS_WINDOWS:
+        return {"ok": False, "code": 400}
+    try:
+        import ctypes
+        import webview.platforms.winforms as wf
+        import System.Windows.Forms as WinForms
+        from System import Action
+        from System.Drawing import Rectangle
+
+        form = wf.BrowserView.instances.get(target_win.uid)
+        if form is None:
+            return {"ok": False, "code": 404}
+
+        result: Dict[str, Any] = {"ok": True}
+
+        def _exec():
+            try:
+                hwnd = int(form.Handle.ToInt64())
+                if action == "minimize":
+                    form.WindowState = WinForms.FormWindowState.Minimized
+                elif action == "toggle_maximize":
+                    wa = WinForms.Screen.FromControl(form).WorkingArea
+                    form.MaximizedBounds = Rectangle(0, 0, wa.Width, wa.Height)
+                    if form.WindowState == WinForms.FormWindowState.Maximized:
+                        form.WindowState = WinForms.FormWindowState.Normal
+                        result["maximized"] = False
+                    else:
+                        form.WindowState = WinForms.FormWindowState.Maximized
+                        result["maximized"] = True
+                elif action == "close":
+                    form.Close()
+                elif action == "drag":
+                    if form.WindowState == WinForms.FormWindowState.Normal:
+                        ctypes.windll.user32.ReleaseCapture()
+                        ctypes.windll.user32.PostMessageW(hwnd, 0x00A1, 2, 0)
+                elif action == "resize":
+                    ht = _HT_RESIZE_MAP.get((edge or "").strip().lower())
+                    if ht and form.WindowState == WinForms.FormWindowState.Normal:
+                        ctypes.windll.user32.ReleaseCapture()
+                        ctypes.windll.user32.PostMessageW(hwnd, 0x00A1, ht, 0)
+            except Exception:
+                pass
+
+        form.Invoke(Action(_exec))
+        return result
+    except Exception:
+        return {"ok": False, "code": 500}

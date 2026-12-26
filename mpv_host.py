@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from config import BASE_DIR, IS_MACOS, IS_WINDOWS
+from config import BASE_DIR, DENOISE_MODEL_PATH, IS_MACOS, IS_WINDOWS
 
 _DLL_CONFIGURED = False
 _MPV_MOD = None
@@ -54,6 +54,25 @@ def is_mpv_available() -> bool:
     except Exception:
         _MPV_MOD = None
         return False
+
+
+def build_denoise_af(mode: str) -> str:
+    """Build libmpv lavfi audio filter string for real-time noise suppression."""
+    m = (mode or "off").strip().lower()
+    if m == "mild":
+        return "lavfi=[highpass=f=80,afftdn=nr=14:nf=-35]"
+    if m == "ai":
+        if DENOISE_MODEL_PATH.is_file():
+            escaped = (
+                str(DENOISE_MODEL_PATH.resolve())
+                .replace("\\", "/")
+                .replace(":", "\\:")
+                .replace("'", "\\'")
+            )
+            return f"lavfi=[highpass=f=80,arnndn=m='{escaped}']"
+        # Graceful DSP fallback if external model file is missing
+        return "lavfi=[highpass=f=80,afftdn=nr=18:nf=-32]"
+    return ""
 
 
 def _norm_path(p: Optional[str]) -> str:
@@ -138,6 +157,8 @@ class MpvHostInstance:
                             input_vo_keyboard=False,
                             demuxer_max_bytes="64MiB",
                             hr_seek="yes",
+                            sub_auto="fuzzy",
+                            sub_file_paths="",
                         )
                         self.form = form
                         self.panel = panel
@@ -354,6 +375,64 @@ class MpvHostInstance:
             except Exception:
                 pass
 
+    def apply_color(self, brightness: int = 0, contrast: int = 0, saturation: int = 0) -> None:
+        if self.player is None:
+            return
+        try:
+            self.player.brightness = max(-50, min(50, int(brightness or 0)))
+            self.player.contrast = max(-50, min(50, int(contrast or 0)))
+            self.player.saturation = max(-50, min(50, int(saturation or 0)))
+        except Exception:
+            pass
+
+    def apply_sub_style(self, scale: float = 1.0, pos: int = 100) -> None:
+        if self.player is None:
+            return
+        try:
+            self.player.sub_scale = round(max(0.5, min(2.0, float(scale or 1.0))), 2)
+            self.player.sub_pos = max(60, min(100, int(pos if pos is not None else 100)))
+        except Exception:
+            pass
+
+    def get_tracks(self) -> Dict[str, Any]:
+        if self.player is None:
+            return {"audio": [], "sub": [], "aid": None, "sid": None, "sub_scale": 1.0, "sub_pos": 100}
+        with self._lock:
+            p = self.player
+            tracks = list(getattr(p, "track_list", None) or [])
+            audio_list = []
+            sub_list = []
+            for t in tracks:
+                ttype = t.get("type")
+                item = {
+                    "id": t.get("id"),
+                    "title": t.get("title") or "",
+                    "lang": t.get("lang") or "",
+                    "codec": t.get("codec") or "",
+                    "external": bool(t.get("external")),
+                    "selected": bool(t.get("selected")),
+                }
+                if ttype == "audio":
+                    audio_list.append(item)
+                elif ttype == "sub":
+                    sub_list.append(item)
+            try:
+                cur_aid = getattr(p, "aid", None)
+            except Exception:
+                cur_aid = None
+            try:
+                cur_sid = getattr(p, "sid", None)
+            except Exception:
+                cur_sid = None
+            return {
+                "audio": audio_list,
+                "sub": sub_list,
+                "aid": cur_aid,
+                "sid": cur_sid,
+                "sub_scale": float(getattr(p, "sub_scale", 1.0) or 1.0),
+                "sub_pos": int(getattr(p, "sub_pos", 100) or 100),
+            }
+
     def load_file(
         self,
         file_path: str,
@@ -371,6 +450,10 @@ class MpvHostInstance:
         bounds: Optional[Dict[str, Any]] = None,
         video_w: int = 0,
         video_h: int = 0,
+        denoise_mode: str = "off",
+        color: Optional[Dict[str, Any]] = None,
+        sub_scale: float = 1.0,
+        sub_pos: int = 100,
     ) -> bool:
         if not self.ensure_ready(timeout=4.0):
             return False
@@ -403,6 +486,17 @@ class MpvHostInstance:
                 p.loop_file = "inf" if loop else "no"
                 p.pause = bool(paused)
                 p.start = f"+{float(start_time):.3f}" if start_time and float(start_time) > 0.05 else "none"
+                p.af = build_denoise_af(denoise_mode)
+                self._state["denoise_mode"] = (denoise_mode or "off").strip().lower()
+                p.ab_loop_a = "no"
+                p.ab_loop_b = "no"
+                col = color or {}
+                self.apply_color(
+                    brightness=int(col.get("brightness", 0) or 0),
+                    contrast=int(col.get("contrast", 0) or 0),
+                    saturation=int(col.get("saturation", 0) or 0),
+                )
+                self.apply_sub_style(scale=sub_scale, pos=sub_pos)
                 self.apply_viewport(
                     rotation=rotation,
                     stretch=stretch,
@@ -473,6 +567,32 @@ class MpvHostInstance:
                     p.mute = bool(data.get("muted", False))
                 elif action == "loop":
                     p.loop_file = "inf" if data.get("loop") else "no"
+                elif action == "denoise":
+                    dmode = str(data.get("mode", "off") or "off").strip().lower()
+                    p.af = build_denoise_af(dmode)
+                    self._state["denoise_mode"] = dmode
+                elif action == "color":
+                    self.apply_color(
+                        brightness=int(data.get("brightness", 0) or 0),
+                        contrast=int(data.get("contrast", 0) or 0),
+                        saturation=int(data.get("saturation", 0) or 0),
+                    )
+                elif action == "set_audio_track":
+                    aid = data.get("aid")
+                    p.aid = "no" if aid in (None, "", "no", False) else int(aid)
+                elif action == "set_sub_track":
+                    sid = data.get("sid")
+                    p.sid = "no" if sid in (None, "", "no", False) else int(sid)
+                elif action == "sub_style":
+                    self.apply_sub_style(
+                        scale=float(data.get("scale", 1.0) or 1.0),
+                        pos=int(data.get("pos", 100) if data.get("pos") is not None else 100),
+                    )
+                elif action == "ab_loop":
+                    a_val = data.get("a")
+                    b_val = data.get("b")
+                    p.ab_loop_a = float(a_val) if a_val is not None else "no"
+                    p.ab_loop_b = float(b_val) if b_val is not None else "no"
                 elif action == "viewport":
                     self.apply_viewport(
                         rotation=int(data.get("rotation", 0)),
@@ -500,7 +620,36 @@ class MpvHostInstance:
             except Exception:
                 pass
             self._active_path = ""
+            self._active_video_id = ""
             return snap
+
+    def load_subtitle(self, sub_path: str) -> bool:
+        if not self.ensure_ready(timeout=1.5) or self.player is None:
+            return False
+        with self._lock:
+            try:
+                self.player.sub_add(sub_path)
+                return True
+            except Exception:
+                return False
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        info = {
+            "available": is_mpv_available(),
+            "attached": self.player is not None,
+            "version": "",
+            "hwdec": "",
+        }
+        if self.player is not None:
+            try:
+                info["version"] = str(getattr(self.player, "mpv_version", "") or "")
+            except Exception:
+                pass
+            try:
+                info["hwdec"] = str(getattr(self.player, "hwdec_current", "") or "")
+            except Exception:
+                pass
+        return info
 
     def get_snapshot(self) -> Dict[str, Any]:
         return dict(self._state)

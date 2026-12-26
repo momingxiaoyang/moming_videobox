@@ -8,10 +8,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 import av
-import imageio_ffmpeg
 from PIL import Image
 
 from config import (
@@ -19,16 +18,25 @@ from config import (
     HLS_CACHE_DIR,
     HLS_CACHE_MAX_BYTES,
     HLS_SEGMENT_DURATION,
+    SEEK_CACHE_DIR,
+    SEEK_CACHE_MAX_BYTES,
     THUMBS_DIR,
     is_direct_play,
 )
 
 
 def _find_ffmpeg_exe() -> str:
+    env_ff = (os.environ.get("VIDEOBOX_FFMPEG") or "").strip()
+    if env_ff and os.path.isfile(env_ff):
+        return env_ff
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
     try:
+        import imageio_ffmpeg  # optional dev fallback
         return imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
-        return shutil.which("ffmpeg") or "ffmpeg"
+        return ""
 
 
 FFMPEG_EXE = _find_ffmpeg_exe()
@@ -466,36 +474,37 @@ def _extract_thumbnail_locked(
     except Exception:
         pass
 
-    # 2) Fallback: ffmpeg CLI (handles exotic formats like rmvb/wmv/ts/flv reliably)
-    try:
-        seek_sec = 0.0 if cover_mode else (min(max((duration_hint or 0.0) * 0.12, 1.0), 10.0) if (duration_hint or 0.0) > 2.0 else 0.0)
-        tmp = dest.with_suffix(".ff.jpg")
-        cmd = [
-            FFMPEG_EXE,
-            "-y",
-            "-hide_banner",
-            "-loglevel", "error",
-        ]
-        if seek_sec > 0:
-            cmd += ["-ss", f"{seek_sec:.2f}"]
-        cmd += [
-            "-i", file_path,
-            "-frames:v", "1",
-            "-vf", "scale='min(720,iw)':-2" if cover_mode else "scale='min(480,iw)':-2",
-            "-q:v", "4",
-            str(tmp),
-        ]
-        _run_tracked_ffmpeg(cmd, file_path=file_path, video_id=None, timeout=15)
-        if tmp.exists() and tmp.stat().st_size > 0:
-            os.replace(tmp, dest)
-            return dest
-    except Exception:
+    # 2) Fallback: ffmpeg CLI if present (handles exotic formats like rmvb/wmv/ts/flv)
+    if FFMPEG_EXE:
         try:
+            seek_sec = 0.0 if cover_mode else (min(max((duration_hint or 0.0) * 0.12, 1.0), 10.0) if (duration_hint or 0.0) > 2.0 else 0.0)
             tmp = dest.with_suffix(".ff.jpg")
-            if tmp.exists():
-                tmp.unlink()
+            cmd = [
+                FFMPEG_EXE,
+                "-y",
+                "-hide_banner",
+                "-loglevel", "error",
+            ]
+            if seek_sec > 0:
+                cmd += ["-ss", f"{seek_sec:.2f}"]
+            cmd += [
+                "-i", file_path,
+                "-frames:v", "1",
+                "-vf", "scale='min(720,iw)':-2" if cover_mode else "scale='min(480,iw)':-2",
+                "-q:v", "4",
+                str(tmp),
+            ]
+            _run_tracked_ffmpeg(cmd, file_path=file_path, video_id=None, timeout=15)
+            if tmp.exists() and tmp.stat().st_size > 0:
+                os.replace(tmp, dest)
+                return dest
         except Exception:
-            pass
+            try:
+                tmp = dest.with_suffix(".ff.jpg")
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
 
     return None
 
@@ -581,6 +590,8 @@ def get_or_render_hls_segment(
         tmp_path = seg_dir / f"seg_{seg_idx:05d}.{os.getpid()}.{threading.get_ident()}.tmp.ts"
         vf = "scale=w='trunc(iw*min(1,1920/max(iw,ih))/2)*2':h='trunc(ih*min(1,1920/max(iw,ih))/2)*2'"
 
+        if not FFMPEG_EXE:
+            raise RuntimeError("当前精简运行时未包含独立 ffmpeg.exe（桌面模式使用 libmpv 原生播放，无需转码）")
         cmd = [
             FFMPEG_EXE,
             "-y",
@@ -668,3 +679,159 @@ def _schedule_prefetch(
                 _pending_prefetch.discard(key)
 
     _prefetch_pool.submit(_run)
+
+
+def _prune_seek_cache_if_needed() -> None:
+    try:
+        files = []
+        total = 0
+        for p in SEEK_CACHE_DIR.rglob("*.jpg"):
+            try:
+                st = p.stat()
+                total += st.st_size
+                files.append((st.st_atime, st.st_size, p))
+            except OSError:
+                continue
+        if total <= SEEK_CACHE_MAX_BYTES:
+            return
+        files.sort(key=lambda x: x[0])
+        target_cap = int(SEEK_CACHE_MAX_BYTES * 0.7)
+        for _, sz, p in files:
+            if total <= target_cap:
+                break
+            try:
+                p.unlink()
+                total -= sz
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def get_or_create_seek_preview(video_id: str, file_path: str, target_sec: float) -> Optional[Path]:
+    """Extract a lightweight 240px JPEG preview frame quantized to 2s buckets using fast in-process PyAV."""
+    bucket = max(0, int(round(max(0.0, float(target_sec or 0.0)) / 2.0) * 2))
+    vdir = SEEK_CACHE_DIR / video_id
+    vdir.mkdir(parents=True, exist_ok=True)
+    dest = vdir / f"t_{bucket:06d}.jpg"
+    if dest.is_file() and dest.stat().st_size > 0:
+        try:
+            os.utime(dest, None)
+        except OSError:
+            pass
+        return dest
+
+    lock = _get_thumb_lock(f"seek:{video_id}:{bucket}")
+    with lock:
+        if dest.is_file() and dest.stat().st_size > 0:
+            return dest
+        tmp = vdir / f"t_{bucket:06d}.{threading.get_ident()}.tmp.jpg"
+        # 1) Fast in-process PyAV decode (avoids spawning external ffmpeg process)
+        try:
+            with av.open(file_path, mode="r") as container:
+                all_v = [s for s in container.streams if s.type == "video"]
+                vstreams = [s for s in all_v if not _is_attached_pic(s, all_v)] or all_v
+                if vstreams:
+                    vs = vstreams[0]
+                    vs.thread_type = "AUTO"
+                    if bucket > 0:
+                        try:
+                            container.seek(int(bucket * av.time_base), any_frame=False, backward=True)
+                        except Exception:
+                            pass
+                    for frame in container.decode(vs):
+                        _save_pil_thumb(frame.to_image(), tmp, max_dim=240)
+                        if tmp.is_file() and tmp.stat().st_size > 0:
+                            os.replace(tmp, dest)
+                            _prune_seek_cache_if_needed()
+                            return dest
+                        break
+        except Exception:
+            pass
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+        # 2) Optional CLI fallback if ffmpeg exists on system
+        if FFMPEG_EXE:
+            cmd = [
+                FFMPEG_EXE,
+                "-y",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-ss", f"{bucket:.2f}",
+                "-i", file_path,
+                "-frames:v", "1",
+                "-vf", "scale='min(240,iw)':-2",
+                "-q:v", "6",
+                str(tmp),
+            ]
+            try:
+                _run_tracked_ffmpeg(cmd, file_path=file_path, video_id=f"seek:{video_id}", timeout=8)
+                if tmp.is_file() and tmp.stat().st_size > 0:
+                    os.replace(tmp, dest)
+                    _prune_seek_cache_if_needed()
+                    return dest
+            except Exception:
+                pass
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+    return None
+
+
+def cleanup_stale_caches(
+    is_desktop_mpv: bool = False,
+    active_video_ids: Optional[Set[str]] = None,
+    hls_max_age_sec: float = 3600.0,
+    orphan_max_age_sec: float = 7 * 86400.0,
+) -> Dict[str, int]:
+    """Reclaim legacy HLS transcoding segments when libmpv is active, and stale orphan thumbnails."""
+    now = time.time()
+    hls_removed = 0
+    orphan_removed = 0
+
+    if is_desktop_mpv and HLS_CACHE_DIR.exists():
+        for p in list(HLS_CACHE_DIR.rglob("*")):
+            if p.is_file():
+                try:
+                    if now - p.stat().st_mtime > hls_max_age_sec:
+                        p.unlink()
+                        hls_removed += 1
+                except OSError:
+                    pass
+        for d in sorted([x for x in HLS_CACHE_DIR.rglob("*") if x.is_dir()], reverse=True):
+            try:
+                if not any(d.iterdir()):
+                    d.rmdir()
+            except OSError:
+                pass
+
+    if active_video_ids is not None:
+        if THUMBS_DIR.exists():
+            for p in list(THUMBS_DIR.glob("*.jpg")):
+                vid = p.stem.removesuffix("_cover")
+                if vid not in active_video_ids:
+                    try:
+                        if now - p.stat().st_mtime > orphan_max_age_sec:
+                            p.unlink()
+                            orphan_removed += 1
+                    except OSError:
+                        pass
+        if SEEK_CACHE_DIR.exists():
+            for vdir in list(SEEK_CACHE_DIR.iterdir()):
+                if vdir.is_dir() and vdir.name not in active_video_ids:
+                    try:
+                        if now - vdir.stat().st_mtime > orphan_max_age_sec:
+                            shutil.rmtree(vdir, ignore_errors=True)
+                            orphan_removed += 1
+                    except OSError:
+                        pass
+
+    return {"hls_removed": hls_removed, "orphan_removed": orphan_removed}

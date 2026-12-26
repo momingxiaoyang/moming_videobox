@@ -16,9 +16,29 @@ from typing import Optional
 
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
-from config import BASE_DIR, DATA_DIR, IS_MACOS, IS_WINDOWS, SPEED_OPTIONS
+from config import (
+    BASE_DIR,
+    BOX_CACHE_DIR,
+    DATA_DIR,
+    DENOISE_MODEL_PATH,
+    HLS_CACHE_DIR,
+    IS_MACOS,
+    IS_WINDOWS,
+    SEEK_CACHE_DIR,
+    SPEED_OPTIONS,
+    SUBTITLE_EXTENSIONS,
+    THUMBS_DIR,
+    VIDEO_EXTENSIONS,
+)
 from mpv_host import mpv_registry
 from storage import LibraryStore, sort_videos
+from window_host import (
+    apply_frameless_chrome as _apply_frameless_chrome,
+    apply_window_icon as _apply_window_icon,
+    focus_main_window as _win_focus_main,
+    perform_window_action,
+    set_windows_app_id as _set_windows_app_id,
+)
 
 _media_mod = None
 _media_lock = threading.Lock()
@@ -53,6 +73,8 @@ store = LibraryStore()
 _main_window = None
 _app_shutting_down = False
 _main_window_closed = False
+_force_quit_requested = False
+_tray_icon = None
 _server_url = ""
 _mini_windows = {}
 _mini_windows_lock = threading.Lock()
@@ -62,96 +84,8 @@ _open_seq = 0
 _open_payload = None
 
 
-def _set_windows_app_id() -> None:
-    if not IS_WINDOWS:
-        return
-    try:
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VideoBox.Desktop.Player.v4")
-    except Exception:
-        pass
-
-
-def _apply_window_icon(win_obj) -> None:
-    if not IS_WINDOWS or win_obj is None:
-        return
-    ico_path = BASE_DIR / "static" / "videobox.ico"
-    if not ico_path.is_file():
-        return
-    try:
-        import ctypes
-        import webview.platforms.winforms as wf
-        from System import Action
-        from System.Drawing import Icon
-
-        form = wf.BrowserView.instances.get(win_obj.uid)
-        if form is None:
-            return
-
-        def _set():
-            try:
-                ico = Icon(str(ico_path))
-                form.ShowIcon = True
-                form.ShowInTaskbar = True
-                form.Icon = ico
-                hwnd = int(form.Handle.ToInt64())
-                # WM_SETICON = 0x0080; ICON_SMALL = 0, ICON_BIG = 1
-                big_h = ctypes.windll.user32.LoadImageW(None, str(ico_path), 1, 48, 48, 0x0010)
-                small_h = ctypes.windll.user32.LoadImageW(None, str(ico_path), 1, 16, 16, 0x0010)
-                if big_h:
-                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 1, big_h)
-                if small_h:
-                    ctypes.windll.user32.SendMessageW(hwnd, 0x0080, 0, small_h)
-            except Exception:
-                pass
-
-        form.Invoke(Action(_set))
-    except Exception:
-        pass
-
-
 def _focus_main_window() -> None:
-    if _main_window is None:
-        return
-    try:
-        _main_window.restore()
-    except Exception:
-        pass
-    try:
-        _main_window.show()
-    except Exception:
-        pass
-    if IS_WINDOWS:
-        try:
-            import ctypes
-            import webview.platforms.winforms as wf
-            form = wf.BrowserView.instances.get(_main_window.uid)
-            if form is not None:
-                from System import Action
-
-                def _bring_front():
-                    try:
-                        hwnd = int(form.Handle.ToInt64())
-                        user32 = ctypes.windll.user32
-                        if user32.IsIconic(hwnd):
-                            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                        else:
-                            user32.ShowWindow(hwnd, 5)  # SW_SHOW
-                        if not form.Visible:
-                            form.Show()
-                        form.Activate()
-                        if user32.GetForegroundWindow() != hwnd:
-                            was_top = bool(form.TopMost)
-                            form.TopMost = True
-                            user32.SetForegroundWindow(hwnd)
-                            form.TopMost = was_top
-                            form.Activate()
-                    except Exception:
-                        pass
-
-                form.Invoke(Action(_bring_front))
-        except Exception:
-            pass
+    _win_focus_main(_main_window)
 
 
 def _queue_open_file(file_path: str) -> dict:
@@ -328,6 +262,7 @@ def index():
         "index.html",
         external_open=has_ext,
         native_mpv=mpv_registry.is_active_backend(),
+        desktop_frameless=bool(IS_WINDOWS and _main_window is not None),
         boot_open=boot_open,
     )
 
@@ -347,6 +282,24 @@ def api_state():
         "preferences": store.get_preferences(),
         "video_rotations": store.get_all_video_rotations(),
         "video_stretches": store.get_all_video_stretches(),
+        "video_colors": store.get_all_video_colors(),
+        "playback_positions": store.get_all_playback_positions(),
+        "favorites_count": len(social["favorites"]),
+        "user_profile": social["user_profile"],
+        "speed_options": SPEED_OPTIONS,
+    })
+
+
+@app.route("/api/player-config")
+def api_player_config():
+    """Lightweight boot config for instant external video playback (skips 71-box summary scan)."""
+    social = store.get_social_snapshot()
+    return jsonify({
+        "preferences": store.get_preferences(),
+        "video_rotations": store.get_all_video_rotations(),
+        "video_stretches": store.get_all_video_stretches(),
+        "video_colors": store.get_all_video_colors(),
+        "playback_positions": store.get_all_playback_positions(),
         "favorites_count": len(social["favorites"]),
         "user_profile": social["user_profile"],
         "speed_options": SPEED_OPTIONS,
@@ -564,7 +517,29 @@ def api_search():
 def api_update_prefs():
     data = request.get_json(silent=True) or {}
     prefs = store.update_preferences(data)
+    if "tray_resident" in data and IS_WINDOWS:
+        _sync_tray_icon(bool(prefs.get("tray_resident")))
     return jsonify({"preferences": prefs})
+
+
+@app.route("/api/video/<video_id>/seek-thumb")
+def api_seek_thumb(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path or not os.path.isfile(file_path):
+        return _placeholder_thumb()
+    try:
+        t_sec = float(request.args.get("t", 0.0) or 0.0)
+    except (ValueError, TypeError):
+        t_sec = 0.0
+    thumb = _media().get_or_create_seek_preview(video_id, file_path, t_sec)
+    if thumb and thumb.is_file():
+        try:
+            data = thumb.read_bytes()
+            resp = send_file(BytesIO(data), mimetype="image/jpeg", max_age=3600)
+            return resp
+        except OSError:
+            pass
+    return _placeholder_thumb()
 
 
 @app.route("/api/thumb/<video_id>")
@@ -632,6 +607,11 @@ def api_stream_info(video_id: str):
     active_mpv = mpv_registry.is_active_backend()
     host = mpv_registry.get_host("main") if active_mpv else None
     mpv_prestarted = bool(host is not None and host._active_video_id == video_id)
+    prefs = store.get_preferences()
+    resume_pos = 0.0
+    if prefs.get("resume_playback", False):
+        pos_info = store.get_playback_position(video_id)
+        resume_pos = float(pos_info.get("pos", 0.0) or 0.0)
     return jsonify({
         "id": video_id,
         "duration": meta.get("duration", 0.0),
@@ -646,6 +626,8 @@ def api_stream_info(video_id: str):
         "mpv_state": host.get_snapshot() if mpv_prestarted else None,
         "rotation": store.get_video_rotation(video_id),
         "stretch": store.get_video_stretch(video_id),
+        "color": store.get_video_color(video_id),
+        "resume_pos": resume_pos,
         "is_favorite": video_id in social["favorites"],
         "likes": int(social["video_likes"].get(video_id, 0)),
         "comment_count": int(social["comment_counts"].get(video_id, 0)),
@@ -665,6 +647,136 @@ def api_favorites():
         "count": len(videos),
         "videos": videos,
     })
+
+
+@app.route("/api/video/<video_id>/progress", methods=["POST"])
+def api_save_progress(video_id: str):
+    data = request.get_json(silent=True) or {}
+    try:
+        pos = float(data.get("pos", 0.0) or 0.0)
+        dur = float(data.get("duration", 0.0) or 0.0)
+        ended = bool(data.get("ended", False))
+        record_recent = bool(data.get("record_recent", True))
+        saved = store.set_playback_position(video_id, pos, duration=dur, ended=ended, record_recent=record_recent)
+        return jsonify({"ok": True, "progress": saved})
+    except (ValueError, TypeError):
+        return jsonify({"error": "无效的进度参数"}), 400
+
+
+@app.route("/api/recent", methods=["GET", "DELETE"])
+def api_recent_videos():
+    if request.method == "DELETE":
+        store.clear_recent_videos()
+        return jsonify({"ok": True, "videos": []})
+    videos = store.list_recent_videos()
+    return jsonify({"count": len(videos), "videos": videos})
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    for p in path.rglob("*"):
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+@app.route("/api/settings/diagnostics")
+def api_settings_diagnostics():
+    host = mpv_registry.get_host("main")
+    mpv_info = host.get_diagnostics() if host else {"available": mpv_registry.is_active_backend(), "attached": False, "version": "", "hwdec": ""}
+    runtime_py = (BASE_DIR / "runtime" / "pythonw.exe").is_file()
+    assoc_registered = False
+    icaros_installed = False
+    if IS_WINDOWS:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\VideoBox.VideoFile"):
+                assoc_registered = True
+        except OSError:
+            pass
+        try:
+            import register_windows_assoc as rwa
+            import winreg
+            icaros_installed = rwa._is_icaros_installed(winreg)
+        except Exception:
+            pass
+    return jsonify({
+        "is_windows": IS_WINDOWS,
+        "is_macos": IS_MACOS,
+        "portable_runtime": runtime_py,
+        "python_exe": sys.executable,
+        "mpv": mpv_info,
+        "assoc_registered": assoc_registered,
+        "icaros_installed": icaros_installed,
+        "denoise_model_ready": DENOISE_MODEL_PATH.is_file(),
+        "caches": {
+            "thumbs": _dir_size_bytes(THUMBS_DIR),
+            "hls_cache": _dir_size_bytes(HLS_CACHE_DIR),
+            "seek_cache": _dir_size_bytes(SEEK_CACHE_DIR),
+            "box_cache": _dir_size_bytes(BOX_CACHE_DIR),
+        },
+    })
+
+
+@app.route("/api/settings/clear-cache", methods=["POST"])
+def api_settings_clear_cache():
+    data = request.get_json(silent=True) or {}
+    targets = data.get("targets") or ["hls_cache", "seek_cache"]
+    removed = 0
+    mapping = {
+        "thumbs": THUMBS_DIR,
+        "hls_cache": HLS_CACHE_DIR,
+        "seek_cache": SEEK_CACHE_DIR,
+        "box_cache": BOX_CACHE_DIR,
+    }
+    for t in targets:
+        d = mapping.get(t)
+        if not d or not d.exists():
+            continue
+        for p in list(d.rglob("*")):
+            if p.is_file():
+                try:
+                    p.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+    if "box_cache" in targets:
+        store._summaries = {}
+    return jsonify({"ok": True, "removed": removed})
+
+
+@app.route("/api/settings/register-assoc", methods=["POST"])
+def api_settings_register_assoc():
+    if not IS_WINDOWS:
+        return jsonify({"error": "仅支持 Windows 系统"}), 400
+    try:
+        import register_windows_assoc as rwa
+        res = rwa.register()
+        return jsonify({"ok": True, **res})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/settings/open-default-apps", methods=["POST"])
+def api_settings_open_default_apps():
+    if not IS_WINDOWS:
+        return jsonify({"error": "仅支持 Windows 系统"}), 400
+    try:
+        os.startfile("ms-settings:defaultapps")
+        return jsonify({"ok": True})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/app/quit", methods=["POST"])
+def api_app_quit():
+    _quit_application()
+    return jsonify({"ok": True})
 
 
 @app.route("/api/video/<video_id>/favorite", methods=["POST"])
@@ -744,6 +856,22 @@ def api_set_video_stretch(video_id: str):
         return jsonify({"error": "无效的拉伸比例参数"}), 400
 
 
+@app.route("/api/video/<video_id>/color", methods=["PATCH"])
+def api_set_video_color(video_id: str):
+    data = request.get_json(silent=True) or {}
+    cur = store.get_video_color(video_id)
+    try:
+        color = store.set_video_color(
+            video_id,
+            brightness=int(data.get("brightness", cur["brightness"])),
+            contrast=int(data.get("contrast", cur["contrast"])),
+            saturation=int(data.get("saturation", cur["saturation"])),
+        )
+        return jsonify({"video_id": video_id, "color": color})
+    except (ValueError, TypeError):
+        return jsonify({"error": "无效的色彩调节参数"}), 400
+
+
 @app.route("/api/video/<video_id>/rename", methods=["PATCH"])
 def api_rename_video(video_id: str):
     data = request.get_json(silent=True) or {}
@@ -794,6 +922,19 @@ def api_mpv_status():
     })
 
 
+@app.route("/api/mpv/tracks")
+def api_mpv_tracks():
+    if not mpv_registry.is_active_backend():
+        return jsonify({"audio": [], "sub": [], "aid": None, "sid": None, "sub_scale": 1.0, "sub_pos": 100})
+    target = (request.args.get("target") or "main").strip()
+    win_id = (request.args.get("win_id") or "").strip()
+    host_key = win_id if (target == "mini" and win_id) else "main"
+    host = mpv_registry.get_host(host_key)
+    if host is None:
+        return jsonify({"audio": [], "sub": [], "aid": None, "sid": None, "sub_scale": 1.0, "sub_pos": 100})
+    return jsonify(host.get_tracks())
+
+
 @app.route("/api/mpv/load", methods=["POST"])
 def api_mpv_load():
     if not mpv_registry.is_active_backend():
@@ -811,6 +952,7 @@ def api_mpv_load():
     if not file_path or not os.path.isfile(file_path):
         return jsonify({"ok": False, "error": "视频文件不存在"}), 404
 
+    prefs = store.get_preferences()
     ok = host.load_file(
         file_path=file_path,
         video_id=video_id,
@@ -827,6 +969,10 @@ def api_mpv_load():
         bounds=data.get("bounds"),
         video_w=int(data.get("video_w", 0) or 0),
         video_h=int(data.get("video_h", 0) or 0),
+        denoise_mode=str(data.get("denoise_mode") or prefs.get("denoise_mode") or "off"),
+        color=data.get("color") or store.get_video_color(video_id),
+        sub_scale=float(data.get("sub_scale", prefs.get("sub_scale", 1.0)) or 1.0),
+        sub_pos=int(data.get("sub_pos", prefs.get("sub_pos", 100)) if data.get("sub_pos") is not None else prefs.get("sub_pos", 100)),
     )
     if not ok:
         return jsonify({"ok": False, "error": "libmpv 加载视频失败"}), 500
@@ -1035,6 +1181,7 @@ def page_mini_player(video_id: str):
         speed=float(request.args.get("speed", prefs.get("speed", 1.0)) or 1.0),
         volume=float(request.args.get("vol", prefs.get("volume", 0.9)) or 0.9),
         muted=request.args.get("muted", "1" if prefs.get("muted") else "0") == "1",
+        desktop_frameless=bool(IS_WINDOWS and _main_window is not None and request.args.get("win_id", "")),
     )
 
 
@@ -1092,20 +1239,27 @@ def api_open_mini_window():
                         y=y,
                         resizable=True,
                         min_size=(260, 200),
-                        background_color="#0b0c10",
+                        frameless=IS_WINDOWS,
+                        shadow=IS_WINDOWS,
+                        background_color="#0b0d14",
                     )
                     if w is not None:
                         with _mini_windows_lock:
                             _mini_windows[win_id] = w
 
+                        w.events.before_show += lambda: _apply_frameless_chrome(w, is_main=False)
                         if mpv_registry.is_active_backend():
                             mini_host = mpv_registry.register_window(win_id, w, initial_visible=True)
                             def _on_mini_shown():
                                 _apply_window_icon(w)
+                                _apply_frameless_chrome(w, is_main=False)
                                 mini_host.attach()
                             w.events.shown += _on_mini_shown
                         else:
-                            w.events.shown += lambda: _apply_window_icon(w)
+                            def _on_mini_shown_plain():
+                                _apply_window_icon(w)
+                                _apply_frameless_chrome(w, is_main=False)
+                            w.events.shown += _on_mini_shown_plain
 
                         def _on_closed():
                             mpv_registry.remove_host(win_id)
@@ -1210,12 +1364,161 @@ def api_toggle_fullscreen():
     return jsonify({"ok": True, "handled": "browser"})
 
 
+@app.route("/api/window/action", methods=["POST"])
+def api_window_action():
+    data = request.get_json(silent=True) or {}
+    action = (data.get("action") or "").strip().lower()
+    win_id = (data.get("win_id") or "").strip()
+    target_win = None
+    if win_id:
+        with _mini_windows_lock:
+            target_win = _mini_windows.get(win_id)
+    if target_win is None:
+        target_win = _main_window
+    res = perform_window_action(target_win, action, edge=str(data.get("edge") or ""))
+    code = int(res.pop("code", 200))
+    return jsonify(res), code
+
+
 def _find_free_port(preferred: int = 18765) -> int:
     if _is_port_free(preferred):
         return preferred
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _notify_js_toast(msg: str) -> None:
+    if _main_window is None:
+        return
+    try:
+        raw = json.dumps(msg, ensure_ascii=False)
+        _main_window.evaluate_js(f"window.__vbExternalToast && window.__vbExternalToast({raw})")
+    except Exception:
+        pass
+
+
+def _sync_tray_icon(enabled: bool) -> None:
+    global _tray_icon
+    if not IS_WINDOWS or _main_window is None:
+        return
+    try:
+        import webview.platforms.winforms as wf
+        import System.Windows.Forms as WinForms
+        from System import Action
+        from System.Drawing import Icon
+
+        form = wf.BrowserView.instances.get(_main_window.uid)
+        if form is None:
+            return
+
+        def _apply():
+            global _tray_icon
+            try:
+                if not enabled:
+                    if _tray_icon is not None:
+                        _tray_icon.Visible = False
+                        _tray_icon.Dispose()
+                        _tray_icon = None
+                    return
+
+                if _tray_icon is not None:
+                    _tray_icon.Visible = True
+                    return
+
+                ico_path = BASE_DIR / "static" / "videobox.ico"
+                tray = WinForms.NotifyIcon()
+                tray.Text = "VideoBox 视频收纳箱"
+                if ico_path.is_file():
+                    tray.Icon = Icon(str(ico_path))
+                else:
+                    tray.Icon = form.Icon
+
+                menu = WinForms.ContextMenuStrip()
+                item_show = WinForms.ToolStripMenuItem("打开主界面")
+                item_show.Click += lambda *_: _focus_main_window()
+                item_quit = WinForms.ToolStripMenuItem("彻底退出 VideoBox")
+                item_quit.Click += lambda *_: threading.Thread(target=_quit_application, daemon=True).start()
+                menu.Items.Add(item_show)
+                menu.Items.Add(WinForms.ToolStripSeparator())
+                menu.Items.Add(item_quit)
+                tray.ContextMenuStrip = menu
+                tray.DoubleClick += lambda *_: _focus_main_window()
+                tray.Visible = True
+                _tray_icon = tray
+            except Exception:
+                pass
+
+        form.Invoke(Action(_apply))
+    except Exception:
+        pass
+
+
+def _quit_application() -> None:
+    global _force_quit_requested, _app_shutting_down, _tray_icon
+    _force_quit_requested = True
+    _app_shutting_down = True
+    if IS_WINDOWS and _main_window is not None:
+        try:
+            import webview.platforms.winforms as wf
+            from System import Action
+            form = wf.BrowserView.instances.get(_main_window.uid)
+            if form is not None:
+                def _dispose_and_close():
+                    global _tray_icon
+                    try:
+                        if _tray_icon is not None:
+                            _tray_icon.Visible = False
+                            _tray_icon.Dispose()
+                            _tray_icon = None
+                    except Exception:
+                        pass
+                    try:
+                        form.Close()
+                    except Exception:
+                        pass
+                form.Invoke(Action(_dispose_and_close))
+                return
+        except Exception:
+            pass
+    if _main_window is not None:
+        try:
+            _main_window.destroy()
+        except Exception:
+            pass
+
+
+def _handle_dropped_paths(paths) -> None:
+    for p in paths:
+        if not p:
+            continue
+        if os.path.isfile(p):
+            ext = os.path.splitext(p)[1].lower()
+            if ext in SUBTITLE_EXTENSIONS:
+                host = mpv_registry.get_host("main")
+                if host and host.load_subtitle(p):
+                    _notify_js_toast(f"已加载外挂字幕: {os.path.basename(p)}")
+                else:
+                    _notify_js_toast("请先播放视频后再拖入外挂字幕（需桌面版内核）")
+                return
+            if ext in VIDEO_EXTENSIONS:
+                _queue_open_file(p)
+                return
+        elif os.path.isdir(p):
+            first_vid = None
+            try:
+                with os.scandir(p) as it:
+                    for entry in sorted(it, key=lambda e: e.name.lower()):
+                        if entry.is_file() and os.path.splitext(entry.name)[1].lower() in VIDEO_EXTENSIONS:
+                            first_vid = entry.path
+                            break
+            except OSError:
+                pass
+            if first_vid:
+                _queue_open_file(first_vid)
+                return
+            _notify_js_toast("该文件夹内暂未检测到视频文件")
+            return
 
 
 def _acquire_startup_mutex():
@@ -1294,8 +1597,11 @@ def main() -> None:
             width=1400,
             height=880,
             min_size=(960, 620),
-            background_color="#000000" if has_init_video else "#121318",
+            frameless=IS_WINDOWS,
+            shadow=IS_WINDOWS,
+            background_color="#000000" if has_init_video else "#0b0d14",
         )
+        _main_window.events.before_show += lambda: _apply_frameless_chrome(_main_window, is_main=True)
         main_host = (
             mpv_registry.register_window("main", _main_window, initial_visible=has_init_video)
             if mpv_registry.is_active_backend()
@@ -1313,17 +1619,43 @@ def main() -> None:
         def _on_main_shown():
             if IS_WINDOWS:
                 _apply_window_icon(_main_window)
+                _apply_frameless_chrome(_main_window, is_main=True)
                 _focus_main_window()
+                if store.get_preferences().get("tray_resident"):
+                    _sync_tray_icon(True)
+            elif IS_MACOS:
+                _apply_frameless_chrome(_main_window, is_main=True)
+
+            if mpv_registry.is_active_backend():
+                def _bg_cache_gc():
+                    _t.sleep(3.5)
+                    if _app_shutting_down or _main_window_closed:
+                        return
+                    try:
+                        active_ids = store.list_cached_video_ids()
+                        _media().cleanup_stale_caches(is_desktop_mpv=True, active_video_ids=active_ids)
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_bg_cache_gc, daemon=True).start()
+
             if main_host is not None and main_host.attach() and has_init_video:
                 try:
                     vid = init_open["target_video_id"]
                     fpath = store.get_video_path(vid)
                     if fpath and os.path.isfile(fpath):
                         prefs = store.get_preferences()
+                        start_t = 0.0
+                        if prefs.get("resume_playback", False):
+                            pos_info = store.get_playback_position(vid)
+                            saved_pos = float(pos_info.get("pos", 0.0) or 0.0)
+                            saved_dur = float(pos_info.get("duration", 0.0) or 0.0)
+                            if saved_pos >= 5.0 and (saved_dur <= 0.0 or saved_pos < saved_dur * 0.95):
+                                start_t = saved_pos
                         main_host.load_file(
                             file_path=fpath,
                             video_id=vid,
-                            start_time=0.0,
+                            start_time=start_t,
                             paused=False,
                             speed=float(prefs.get("speed", 1.0) or 1.0),
                             volume=float(prefs.get("volume", 0.9) if prefs.get("volume") is not None else 0.9),
@@ -1333,20 +1665,76 @@ def main() -> None:
                             stretch=store.get_video_stretch(vid),
                             fit_mode=str(prefs.get("fit_mode") or "contain"),
                             video_scale=float(prefs.get("video_scale", 1.0) or 1.0),
+                            denoise_mode=str(prefs.get("denoise_mode") or "off"),
+                            color=store.get_video_color(vid),
+                            sub_scale=float(prefs.get("sub_scale", 1.0) or 1.0),
+                            sub_pos=int(prefs.get("sub_pos", 100) if prefs.get("sub_pos") is not None else 100),
                         )
                 except Exception:
                     pass
 
+        def _on_main_loaded():
+            try:
+                from webview.dom import DOMEventHandler
+
+                def _on_drop(e):
+                    files = (e or {}).get("dataTransfer", {}).get("files") or []
+                    paths = [
+                        f.get("pywebviewFullPath")
+                        for f in files
+                        if isinstance(f, dict) and f.get("pywebviewFullPath")
+                    ]
+                    if paths:
+                        threading.Thread(target=_handle_dropped_paths, args=(paths,), daemon=True).start()
+
+                _main_window.dom.document.events.drop += DOMEventHandler(
+                    _on_drop, prevent_default=True, stop_propagation=True
+                )
+            except Exception:
+                pass
+
         def _on_main_closing():
             global _app_shutting_down
+            if (
+                not _force_quit_requested
+                and IS_WINDOWS
+                and bool(store.get_preferences().get("tray_resident", False))
+            ):
+                def _tray_hide_async():
+                    try:
+                        if main_host is not None:
+                            main_host.control("stop", {})
+                    except Exception:
+                        pass
+                    try:
+                        _main_window.evaluate_js("window.__vbOnHideToTray && window.__vbOnHideToTray()")
+                    except Exception:
+                        pass
+                    _sync_tray_icon(True)
+
+                threading.Thread(target=_tray_hide_async, daemon=True).start()
+                try:
+                    _main_window.hide()
+                except Exception:
+                    pass
+                # pywebview Event.set() treats `False` as cancel-close (should_cancel=True)
+                return False
             _app_shutting_down = True
             _cleanup_running_port(port)
+            return None
 
         def _on_main_closed():
-            global _app_shutting_down, _main_window_closed
+            global _app_shutting_down, _main_window_closed, _tray_icon
             _app_shutting_down = True
             _main_window_closed = True
             _cleanup_running_port(port)
+            if _tray_icon is not None:
+                try:
+                    _tray_icon.Visible = False
+                    _tray_icon.Dispose()
+                except Exception:
+                    pass
+                _tray_icon = None
             with _mini_windows_lock:
                 minis = list(_mini_windows.values())
                 _mini_windows.clear()
@@ -1357,6 +1745,7 @@ def main() -> None:
                     pass
 
         _main_window.events.shown += _on_main_shown
+        _main_window.events.loaded += _on_main_loaded
         _main_window.events.closing += _on_main_closing
         _main_window.events.closed += _on_main_closed
         ico_path = BASE_DIR / "static" / "videobox.ico"

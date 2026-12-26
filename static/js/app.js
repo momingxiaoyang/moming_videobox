@@ -20,6 +20,14 @@
       rename_mode: "disk",   // disk | app
       add_include_subfolders: true,
       drawer_open: false,
+      auto_hide_hud: true,
+      auto_hide_delay: 2.5,
+      resume_playback: false,
+      seek_preview: true,
+      tray_resident: false,
+      denoise_mode: "off",
+      sub_scale: 1.0,
+      sub_pos: 100,
     },
     boxCache: {},            // box_id -> { box, videos, exists, total_size, video_count }
     thumbBust: 0,            // cache-buster bumped on manual refresh so updated covers reload
@@ -27,7 +35,13 @@
     currentRotation: 0,
     videoStretches: {},      // video_id -> { x, y }
     currentStretch: { x: 1.0, y: 1.0 },
-    activeView: "overview", // overview | box-grid | global-search | favorites
+    videoColors: {},         // video_id -> { brightness, contrast, saturation }
+    currentColor: { brightness: 0, contrast: 0, saturation: 0 },
+    abLoop: { a: null, b: null },
+    playbackPositions: {},   // video_id -> { pos, duration, updated_at }
+    recentVideos: [],
+    libraryLoaded: false,
+    activeView: "overview", // overview | box-grid | global-search | favorites | recent
     currentBoxId: null,
     currentBoxData: null, // { box, videos, exists, total_size }
     gridVideosRaw: [],    // unsorted from server or sorted
@@ -99,6 +113,8 @@
     globalSearchBadge: $("global-search-badge"),
     navFavorites: $("nav-favorites"),
     favoritesBadge: $("favorites-badge"),
+    navRecent: $("nav-recent"),
+    recentBadge: $("recent-badge"),
     sidebarGlobalSearch: $("sidebar-global-search"),
     sidebarGlobalSearchClear: $("sidebar-global-search-clear"),
     toggleCoverMode: $("toggle-cover-mode"),
@@ -108,6 +124,10 @@
     viewBoxGrid: $("view-box-grid"),
     viewGlobalSearch: $("view-global-search"),
     viewFavorites: $("view-favorites"),
+    viewRecent: $("view-recent"),
+    recentStats: $("recent-stats"),
+    recentEmpty: $("recent-empty"),
+    recentVideoGrid: $("recent-video-grid"),
     overviewEmpty: $("overview-empty"),
     overviewGrid: $("overview-grid"),
     overviewGlobalSearch: $("overview-global-search"),
@@ -147,6 +167,9 @@
     playerLoadingText: $("player-loading-text"),
     centerFlash: $("player-center-flash"),
     boostBadge: $("player-boost-badge"),
+    playerResumePill: $("player-resume-pill"),
+    playerResumeText: $("player-resume-text"),
+    btnResumeRestart: $("btn-resume-restart"),
     playerQueueBadge: $("player-queue-badge"),
     playerTranscodeBadge: $("player-transcode-badge"),
     playerBoxTag: $("player-box-tag"),
@@ -169,12 +192,26 @@
     speedOptionsList: $("speed-options-list"),
     popoverRotate: $("popover-rotate"),
     popoverFit: $("popover-fit"),
+    popoverDenoise: $("popover-denoise"),
+    popoverTracks: $("popover-tracks"),
     videoScaleSlider: $("video-scale-slider"),
     scaleValueLabel: $("scale-value-label"),
     videoStretchX: $("video-stretch-x"),
     videoStretchY: $("video-stretch-y"),
     stretchXLabel: $("stretch-x-label"),
     stretchYLabel: $("stretch-y-label"),
+    colorBrightness: $("color-brightness"),
+    colorContrast: $("color-contrast"),
+    colorSaturation: $("color-saturation"),
+    colorBrightnessLabel: $("color-brightness-label"),
+    colorContrastLabel: $("color-contrast-label"),
+    colorSaturationLabel: $("color-saturation-label"),
+    tracksAudioList: $("tracks-audio-list"),
+    tracksSubList: $("tracks-sub-list"),
+    subScaleSlider: $("sub-scale-slider"),
+    subScaleLabel: $("sub-scale-label"),
+    subPosSlider: $("sub-pos-slider"),
+    subPosLabel: $("sub-pos-label"),
     popoverSort: $("popover-sort"),
     btnReshuffle: $("btn-reshuffle"),
 
@@ -182,16 +219,23 @@
     progressBuffered: $("progress-buffered"),
     progressFilled: $("progress-filled"),
     progressThumb: $("progress-thumb"),
+    progressPreviewCard: $("progress-preview-card"),
+    progressPreviewImg: $("progress-preview-img"),
+    progressPreviewTime: $("progress-preview-time"),
     progressTooltip: $("progress-tooltip"),
+    dndDropOverlay: $("dnd-drop-overlay"),
     btnPlayPause: $("btn-play-pause"),
     timeCurrent: $("time-current"),
     timeTotal: $("time-total"),
     ctrlVideoFormat: $("ctrl-video-format"),
     btnCtrlMode: $("btn-ctrl-mode"),
+    btnCtrlAb: $("btn-ctrl-ab"),
     btnCtrlSort: $("btn-ctrl-sort"),
     btnCtrlSpeed: $("btn-ctrl-speed"),
     btnCtrlRotate: $("btn-ctrl-rotate"),
     btnCtrlFit: $("btn-ctrl-fit"),
+    btnCtrlDenoise: $("btn-ctrl-denoise"),
+    btnCtrlTracks: $("btn-ctrl-tracks"),
     btnMute: $("btn-mute"),
     volumeSlider: $("volume-slider"),
     btnCtrlDrawer: $("btn-ctrl-drawer"),
@@ -374,15 +418,36 @@
   // ========================================================
   // State & Navigation
   // ========================================================
+  async function loadPlayerConfig() {
+    const data = await api("/api/player-config");
+    state.videoRotations = data.video_rotations || {};
+    state.videoStretches = data.video_stretches || {};
+    state.videoColors = data.video_colors || {};
+    state.playbackPositions = data.playback_positions || {};
+    state.favoritesCount = data.favorites_count || 0;
+    state.userProfile = { ...state.userProfile, ...(data.user_profile || {}) };
+    state.preferences = { ...state.preferences, ...(data.preferences || {}) };
+    applyPreferencesUI();
+    applyUserProfileUI();
+  }
+
+  async function ensureLibraryLoaded() {
+    if (state.libraryLoaded) return;
+    await loadInitialState(false);
+  }
+
   async function loadInitialState(refresh = false) {
     if (refresh) {
       state.boxCache = {};
       state.thumbBust = Date.now();
     }
     const data = await api(`/api/state${refresh ? "?refresh=1" : ""}`);
+    state.libraryLoaded = true;
     state.boxes = data.boxes || [];
     state.videoRotations = data.video_rotations || {};
     state.videoStretches = data.video_stretches || {};
+    state.videoColors = data.video_colors || {};
+    state.playbackPositions = data.playback_positions || {};
     state.favoritesCount = data.favorites_count || 0;
     state.userProfile = { ...state.userProfile, ...(data.user_profile || {}) };
     state.preferences = { ...state.preferences, ...(data.preferences || {}) };
@@ -392,6 +457,8 @@
     renderOverview();
     if (state.activeView === "favorites") {
       await fetchAndRenderFavorites(refresh);
+    } else if (state.activeView === "recent") {
+      await fetchAndRenderRecent();
     } else if (refresh && state.activeView === "box-grid" && state.currentBoxId) {
       await fetchAndRenderBoxGrid(state.currentBoxId, true);
     } else if (refresh && state.activeView === "global-search" && state.globalQuery.trim()) {
@@ -486,6 +553,9 @@
     document.querySelectorAll(".hold-speed-btn").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.holdSpeed) === holdSpeed);
     });
+
+    // Denoise UI
+    syncDenoiseUI(state.preferences.denoise_mode || "off");
 
     // Sort UI
     el.sideSortLabel.textContent = getSortShortLabel(sort_by, sort_order);
@@ -693,7 +763,14 @@
     } else if (ev.type === "pause") {
       state.mpv.paused = Boolean(ev.paused);
       el.btnPlayPause.textContent = state.mpv.paused ? "▶" : "⏸";
+      if (state.mpv.paused) {
+        wakeHud(true);
+        saveCurrentProgress(false);
+      } else {
+        scheduleHudHide();
+      }
     } else if (ev.type === "ended") {
+      saveCurrentProgress(true);
       const mode = state.preferences.play_mode;
       if (mode === "loop") {
         seekPlayerTo(0, true);
@@ -703,6 +780,7 @@
       } else {
         state.mpv.paused = true;
         el.btnPlayPause.textContent = "▶";
+        wakeHud(true);
       }
     }
   };
@@ -782,6 +860,56 @@
     el.mainVideo.style.height = `${Math.round(targetH)}px`;
     el.mainVideo.style.objectFit = objectFit;
     el.mainVideo.style.transform = `rotate(${rot}deg)`;
+    const c = state.currentColor || { brightness: 0, contrast: 0, saturation: 0 };
+    if (c.brightness || c.contrast || c.saturation) {
+      const bf = (1 + (c.brightness || 0) / 100).toFixed(2);
+      const cf = (1 + (c.contrast || 0) / 100).toFixed(2);
+      const sf = (1 + (c.saturation || 0) / 100).toFixed(2);
+      el.mainVideo.style.filter = `brightness(${bf}) contrast(${cf}) saturate(${sf})`;
+    } else {
+      el.mainVideo.style.filter = "";
+    }
+  }
+
+  function updateColorUI() {
+    const c = state.currentColor || { brightness: 0, contrast: 0, saturation: 0 };
+    if (el.colorBrightness) el.colorBrightness.value = String(c.brightness || 0);
+    if (el.colorContrast) el.colorContrast.value = String(c.contrast || 0);
+    if (el.colorSaturation) el.colorSaturation.value = String(c.saturation || 0);
+    if (el.colorBrightnessLabel) el.colorBrightnessLabel.textContent = String(c.brightness || 0);
+    if (el.colorContrastLabel) el.colorContrastLabel.textContent = String(c.contrast || 0);
+    if (el.colorSaturationLabel) el.colorSaturationLabel.textContent = String(c.saturation || 0);
+  }
+
+  let _colorSaveTimer = 0;
+  function setVideoColor(brightness, contrast, saturation, persist = true) {
+    const b = Math.max(-50, Math.min(50, Math.round(Number(brightness) || 0)));
+    const ct = Math.max(-50, Math.min(50, Math.round(Number(contrast) || 0)));
+    const s = Math.max(-50, Math.min(50, Math.round(Number(saturation) || 0)));
+    state.currentColor = { brightness: b, contrast: ct, saturation: s };
+    if (state.currentVideo) {
+      const vid = state.currentVideo.id;
+      if (b === 0 && ct === 0 && s === 0) {
+        delete state.videoColors[vid];
+      } else {
+        state.videoColors[vid] = { brightness: b, contrast: ct, saturation: s };
+      }
+      if (persist) {
+        clearTimeout(_colorSaveTimer);
+        _colorSaveTimer = setTimeout(() => {
+          api(`/api/video/${vid}/color`, {
+            method: "PATCH",
+            body: JSON.stringify({ brightness: b, contrast: ct, saturation: s }),
+          }).catch(() => {});
+        }, 120);
+      }
+    }
+    updateColorUI();
+    if (state.nativeMpvActive && state.playerOpen) {
+      mpvControl("color", { brightness: b, contrast: ct, saturation: s });
+    } else {
+      updateVideoViewport();
+    }
   }
 
   async function setVideoStretch(sxRaw, syRaw, persist = true) {
@@ -937,9 +1065,15 @@
     if (el.favoritesBadge) {
       el.favoritesBadge.textContent = String(state.favoritesCount || 0);
     }
+    if (el.recentBadge) {
+      el.recentBadge.textContent = String(state.recentVideos.length || 0);
+    }
     el.navOverview.classList.toggle("active", state.activeView === "overview");
     if (el.navFavorites) {
       el.navFavorites.classList.toggle("active", state.activeView === "favorites");
+    }
+    if (el.navRecent) {
+      el.navRecent.classList.toggle("active", state.activeView === "recent");
     }
     el.navGlobalSearch.classList.toggle("active", state.activeView === "global-search");
     el.sidebarBoxList.innerHTML = "";
@@ -1038,7 +1172,13 @@
     if (el.viewFavorites) {
       el.viewFavorites.classList.toggle("active", viewName === "favorites");
     }
+    if (el.viewRecent) {
+      el.viewRecent.classList.toggle("active", viewName === "recent");
+    }
     renderSidebar();
+    if (!state.libraryLoaded && viewName !== "box-grid") {
+      ensureLibraryLoaded().catch(() => {});
+    }
   }
 
   // ========================================================
@@ -1772,6 +1912,31 @@
     });
   }
 
+  async function openRecentView() {
+    showView("recent");
+    await fetchAndRenderRecent();
+  }
+
+  async function fetchAndRenderRecent() {
+    if (el.recentStats) el.recentStats.textContent = "正在加载最近播放...";
+    try {
+      const res = await api("/api/recent");
+      state.recentVideos = res.videos || [];
+      renderSidebar();
+      if (el.recentStats) el.recentStats.textContent = `最近播放 ${state.recentVideos.length} 个视频`;
+      const isEmpty = state.recentVideos.length === 0;
+      if (el.recentEmpty) el.recentEmpty.classList.toggle("hidden", !isEmpty);
+      if (el.recentVideoGrid) el.recentVideoGrid.classList.toggle("hidden", isEmpty);
+      if (!isEmpty && el.recentVideoGrid) {
+        renderVideoCardList(el.recentVideoGrid, state.recentVideos, "最近播放", (idx) => {
+          openPlayer(null, state.recentVideos, idx);
+        });
+      }
+    } catch (err) {
+      toast(`加载最近播放失败: ${err.message}`);
+    }
+  }
+
   async function probeBoxMetadataInBackground(boxId) {
     const token = ++state.probeAbortId;
     while (token === state.probeAbortId && state.currentBoxId === boxId) {
@@ -1843,14 +2008,119 @@
     }
   }
 
+  let _hudHideTimer = 0;
+  let _resumePillTimer = 0;
+  let _lastProgressSaveAt = 0;
+
+  function _hasOpenPopover() {
+    return (
+      !el.popoverSpeed.classList.contains("hidden") ||
+      !el.popoverSort.classList.contains("hidden") ||
+      !el.popoverRotate.classList.contains("hidden") ||
+      !el.popoverFit.classList.contains("hidden") ||
+      (el.popoverDenoise && !el.popoverDenoise.classList.contains("hidden")) ||
+      (el.popoverTracks && !el.popoverTracks.classList.contains("hidden"))
+    );
+  }
+
+  function wakeHud(keepAwake = false) {
+    if (el.playerStage) el.playerStage.classList.remove("hud-idle");
+    if (_hudHideTimer) {
+      clearTimeout(_hudHideTimer);
+      _hudHideTimer = 0;
+    }
+    if (!keepAwake) scheduleHudHide();
+  }
+
+  function scheduleHudHide() {
+    if (_hudHideTimer) {
+      clearTimeout(_hudHideTimer);
+      _hudHideTimer = 0;
+    }
+    if (!state.playerOpen || !state.preferences.auto_hide_hud) return;
+    const delayMs = Math.max(1200, (Number(state.preferences.auto_hide_delay) || 2.5) * 1000);
+    _hudHideTimer = setTimeout(() => {
+      if (
+        !state.playerOpen ||
+        !state.preferences.auto_hide_hud ||
+        isPlayerPaused() ||
+        state.drawerOpen ||
+        state.isDraggingProgress ||
+        _hasOpenPopover()
+      ) {
+        return;
+      }
+      if (el.playerStage) el.playerStage.classList.add("hud-idle");
+    }, delayMs);
+  }
+
+  function showResumePill(posSec) {
+    if (!el.playerResumePill || !el.playerResumeText) return;
+    el.playerResumeText.textContent = `⏪ 已从 ${formatDuration(posSec)} 续播`;
+    el.playerResumePill.classList.remove("hidden");
+    if (_resumePillTimer) clearTimeout(_resumePillTimer);
+    _resumePillTimer = setTimeout(() => {
+      el.playerResumePill.classList.add("hidden");
+    }, 6500);
+  }
+
+  function hideResumePill() {
+    if (_resumePillTimer) {
+      clearTimeout(_resumePillTimer);
+      _resumePillTimer = 0;
+    }
+    if (el.playerResumePill) el.playerResumePill.classList.add("hidden");
+  }
+
+  async function saveCurrentProgress(ended = false, useBeacon = false) {
+    const vid = state.currentVideo && state.currentVideo.id;
+    if (!vid) return;
+    const pos = getPlayerTime();
+    const dur = getEffectiveDuration();
+    const savePosEnabled = Boolean(state.preferences.resume_playback);
+    if (!ended && pos < 3 && !savePosEnabled) return;
+    const payload = { pos: savePosEnabled ? pos : 0, duration: dur, ended: Boolean(ended), record_recent: true };
+    if (!savePosEnabled) {
+      delete state.playbackPositions[vid];
+    } else if (ended || (dur > 15 && pos >= dur * 0.95)) {
+      delete state.playbackPositions[vid];
+    } else if (pos >= 3) {
+      state.playbackPositions[vid] = { pos, duration: dur };
+    } else {
+      return;
+    }
+    if (useBeacon && navigator.sendBeacon) {
+      try {
+        navigator.sendBeacon(
+          `/api/video/${vid}/progress`,
+          new Blob([JSON.stringify(payload)], { type: "application/json" })
+        );
+        return;
+      } catch (_) {}
+    }
+    try {
+      await fetch(`/api/video/${vid}/progress`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        keepalive: true,
+      });
+    } catch (_) {}
+  }
+
   function closePlayer() {
+    saveCurrentProgress(false);
     cancelRightArrowBoost(false);
+    wakeHud(true);
+    hideResumePill();
     state.playerOpen = false;
     state.randomFeedMode = false;
     state.randomHistory = [];
     state.randomHistoryPos = -1;
     state.loadToken++;
     destroyMediaPipeline(false);
+    resetAbLoop(false);
+    if (window.VideoBoxWindow) window.VideoBoxWindow.updateTitlebarText("VideoBox · 视频收纳箱");
     el.playerOverlay.classList.add("hidden");
     el.popoverSpeed.classList.add("hidden");
     el.popoverSort.classList.add("hidden");
@@ -1892,7 +2162,12 @@
 
   async function playIndex(idx, animDir = null) {
     if (!state.queue.length) return;
+    if (state.currentVideo) {
+      saveCurrentProgress(false);
+    }
     cancelRightArrowBoost(false);
+    wakeHud(false);
+    hideResumePill();
     if (idx < 0) idx = state.queue.length - 1;
     if (idx >= state.queue.length) idx = 0;
 
@@ -1916,6 +2191,8 @@
     el.playerBoxTag.textContent = `@${video.box_name || getBoxName(video.box_id || state.playingBoxId)}`;
     el.playerDateTag.textContent = `· ${formatDate(video.mtime)}`;
     el.playerVideoTitle.textContent = video.name;
+    if (window.VideoBoxWindow) window.VideoBoxWindow.updateTitlebarText(`▶ ${video.name} · VideoBox`);
+    resetAbLoop(false);
     el.ctrlVideoFormat.textContent = video.ext;
     el.playerMetaTags.textContent = `#${video.ext}  #${formatBytes(video.size)}`;
     el.progressFilled.style.width = "0%";
@@ -1945,8 +2222,13 @@
     state.currentRotation = Number(state.videoRotations[video.id] || 0);
     const savedSt = state.videoStretches[video.id];
     state.currentStretch = savedSt ? { x: Number(savedSt.x ?? 1.0), y: Number(savedSt.y ?? 1.0) } : { x: 1.0, y: 1.0 };
+    const savedCol = state.videoColors[video.id];
+    state.currentColor = savedCol
+      ? { brightness: Number(savedCol.brightness || 0), contrast: Number(savedCol.contrast || 0), saturation: Number(savedCol.saturation || 0) }
+      : { brightness: 0, contrast: 0, saturation: 0 };
     updateRotationUI();
     updateStretchUI();
+    updateColorUI();
     updateVideoViewport();
 
     try {
@@ -1974,6 +2256,15 @@
         }
         updateStretchUI();
       }
+      if (info.color) {
+        const b = Number(info.color.brightness || 0);
+        const c = Number(info.color.contrast || 0);
+        const s = Number(info.color.saturation || 0);
+        state.currentColor = { brightness: b, contrast: c, saturation: s };
+        if (b === 0 && c === 0 && s === 0) delete state.videoColors[video.id];
+        else state.videoColors[video.id] = { brightness: b, contrast: c, saturation: s };
+        updateColorUI();
+      }
       updateVideoViewport();
       updatePlayerSocialUI();
       state.durationFallback = info.duration || 0;
@@ -1982,6 +2273,13 @@
       const codecTag = info.vcodec ? ` #${info.vcodec.toUpperCase()}` : "";
       el.playerMetaTags.textContent = `#${video.ext}${resTag}${codecTag}  #${formatBytes(video.size)}`;
       el.playerTranscodeBadge.classList.toggle("hidden", Boolean(info.direct_play || info.native_mpv));
+
+      const savedPos = Number(info.resume_pos || 0);
+      const canResume = Boolean(
+        state.preferences.resume_playback &&
+        savedPos >= 5.0 &&
+        (info.duration <= 0 || savedPos < info.duration * 0.95)
+      );
 
       if (info.native_mpv) {
         state.nativeMpvActive = true;
@@ -2007,12 +2305,19 @@
           el.timeCurrent.textContent = formatDuration(state.mpv.time);
           syncMpvBounds();
           updateVideoViewport();
+          if (canResume) showResumePill(savedPos);
+          fetch(`/api/video/${video.id}/progress`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pos: Math.max(savedPos, state.mpv.time), duration: info.duration || 0, record_recent: true }),
+          }).catch(() => {});
           return;
         }
         state.mpvAdoptedPrestart = true;
 
+        const startAt = canResume ? savedPos : 0;
         state.mpv = {
-          time: 0,
+          time: startAt,
           duration: info.duration || 0,
           paused: false,
           width: info.width || 0,
@@ -2025,7 +2330,7 @@
           body: JSON.stringify({
             target: "main",
             video_id: video.id,
-            start_time: 0,
+            start_time: startAt,
             paused: false,
             speed: Number(state.preferences.speed) || 1.0,
             volume: Number(state.preferences.volume ?? 0.9),
@@ -2037,6 +2342,10 @@
             video_scale: Math.max(0.5, Math.min(2.0, Number(state.preferences.video_scale ?? 1.0))),
             video_w: info.width || 0,
             video_h: info.height || 0,
+            denoise_mode: state.preferences.denoise_mode || "off",
+            color: state.currentColor || { brightness: 0, contrast: 0, saturation: 0 },
+            sub_scale: Number(state.preferences.sub_scale || 1.0),
+            sub_pos: Number(state.preferences.sub_pos ?? 100),
             bounds: { x: r.left, y: r.top, w: r.width, h: r.height },
           }),
         });
@@ -2044,6 +2353,12 @@
         el.playerLoading.classList.add("hidden");
         el.btnPlayPause.textContent = "⏸";
         syncMpvBounds();
+        if (canResume) showResumePill(savedPos);
+        fetch(`/api/video/${video.id}/progress`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pos: startAt, duration: info.duration || 0, record_recent: true }),
+        }).catch(() => {});
         return;
       }
 
@@ -2054,10 +2369,23 @@
         mpvControl("stop");
       }
 
-      if (info.direct_play) {
-        el.mainVideo.src = info.raw_url;
+      const applyHtmlStart = () => {
+        if (canResume) {
+          try { el.mainVideo.currentTime = savedPos; } catch (_) {}
+          showResumePill(savedPos);
+        }
         el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
         el.mainVideo.play().catch(() => {});
+        fetch(`/api/video/${video.id}/progress`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pos: canResume ? savedPos : 0, duration: info.duration || 0, record_recent: true }),
+        }).catch(() => {});
+      };
+
+      if (info.direct_play) {
+        el.mainVideo.src = info.raw_url;
+        el.mainVideo.addEventListener("loadedmetadata", applyHtmlStart, { once: true });
       } else if (window.Hls && window.Hls.isSupported()) {
         el.playerLoadingText.textContent = `正在转码适配 (${video.ext})...`;
         state.activeHlsVideoId = video.id;
@@ -2071,8 +2399,7 @@
         hls.attachMedia(el.mainVideo);
         hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
           if (myToken !== state.loadToken) return;
-          el.mainVideo.playbackRate = Number(state.preferences.speed) || 1.0;
-          el.mainVideo.play().catch(() => {});
+          applyHtmlStart();
         });
         hls.on(window.Hls.Events.ERROR, (_, data) => {
           if (data.fatal && myToken === state.loadToken) {
@@ -2235,17 +2562,23 @@
   el.mainVideo.addEventListener("playing", () => {
     el.playerLoading.classList.add("hidden");
     el.btnPlayPause.textContent = "⏸";
+    scheduleHudHide();
   });
   el.mainVideo.addEventListener("pause", () => {
     el.btnPlayPause.textContent = "▶";
+    wakeHud(true);
+    saveCurrentProgress(false);
   });
   el.mainVideo.addEventListener("ended", () => {
+    saveCurrentProgress(true);
     const mode = state.preferences.play_mode;
     if (mode === "loop") {
       el.mainVideo.currentTime = 0;
       el.mainVideo.play().catch(() => {});
     } else if (mode === "sequence") {
       stepVideo(1);
+    } else {
+      wakeHud(true);
     }
   });
 
@@ -2253,6 +2586,15 @@
     if (state.isDraggingProgress) return;
     const dur = getEffectiveDuration();
     const cur = el.mainVideo.currentTime || 0;
+    if (
+      !state.nativeMpvActive &&
+      state.abLoop.a !== null &&
+      state.abLoop.b !== null &&
+      cur >= state.abLoop.b
+    ) {
+      el.mainVideo.currentTime = state.abLoop.a;
+      return;
+    }
     el.timeCurrent.textContent = formatDuration(cur);
     if (dur > 0) {
       el.timeTotal.textContent = formatDuration(dur);
@@ -2321,17 +2663,46 @@
       seekFromPointerEvent(e, true);
     }
   });
+  let _seekPreviewDebounce = 0;
+  let _lastSeekBucket = -1;
+
   el.progressWrapper.addEventListener("mousemove", (e) => {
     const dur = getEffectiveDuration();
     if (!dur) return;
     const rect = el.progressWrapper.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    el.progressTooltip.textContent = formatDuration(ratio * dur);
+    const px = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const ratio = rect.width > 0 ? px / rect.width : 0;
+    const targetSec = ratio * dur;
+    const label = formatDuration(targetSec);
+    el.progressTooltip.textContent = label;
     el.progressTooltip.style.left = `${ratio * 100}%`;
     el.progressTooltip.classList.remove("hidden");
+
+    if (state.preferences.seek_preview !== false && state.currentVideo && el.progressPreviewCard) {
+      el.progressPreviewTime.textContent = label;
+      const clampedX = Math.max(82, Math.min(Math.max(82, rect.width - 82), px));
+      el.progressPreviewCard.style.left = `${clampedX}px`;
+      el.progressPreviewCard.classList.remove("hidden");
+      const bucket = Math.max(0, Math.round(targetSec / 2) * 2);
+      if (bucket !== _lastSeekBucket) {
+        if (_seekPreviewDebounce) clearTimeout(_seekPreviewDebounce);
+        const vid = state.currentVideo.id;
+        _seekPreviewDebounce = setTimeout(() => {
+          _lastSeekBucket = bucket;
+          if (el.progressPreviewImg && state.currentVideo && state.currentVideo.id === vid) {
+            el.progressPreviewImg.src = `/api/video/${vid}/seek-thumb?t=${bucket}`;
+          }
+        }, 85);
+      }
+    }
   });
   el.progressWrapper.addEventListener("mouseleave", () => {
     el.progressTooltip.classList.add("hidden");
+    if (el.progressPreviewCard) el.progressPreviewCard.classList.add("hidden");
+    if (_seekPreviewDebounce) {
+      clearTimeout(_seekPreviewDebounce);
+      _seekPreviewDebounce = 0;
+    }
   });
 
   // Mouse Wheel inside Player Stage (Image 2 smooth switching)
@@ -3066,7 +3437,35 @@
   // ========================================================
   el.navOverview.onclick = () => showView("overview");
   el.navFavorites.onclick = () => openFavoritesView();
+  if (el.navRecent) el.navRecent.onclick = () => openRecentView();
   $("btn-favorites-back").onclick = () => showView("overview");
+  if ($("btn-recent-back")) $("btn-recent-back").onclick = () => showView("overview");
+  if ($("btn-recent-clear")) {
+    $("btn-recent-clear").onclick = async () => {
+      await api("/api/recent", { method: "DELETE" });
+      state.recentVideos = [];
+      renderSidebar();
+      await fetchAndRenderRecent();
+      toast("已清空最近播放记录");
+    };
+  }
+  if ($("btn-recent-play-all")) {
+    $("btn-recent-play-all").onclick = () => {
+      if (!state.recentVideos.length) {
+        toast("暂无最近播放视频");
+        return;
+      }
+      openPlayer(null, state.recentVideos, 0);
+    };
+  }
+  if (el.btnResumeRestart) {
+    el.btnResumeRestart.onclick = (e) => {
+      e.stopPropagation();
+      seekPlayerTo(0, true);
+      hideResumePill();
+      toast("已重头开始播放");
+    };
+  }
   el.navRandomFeed.onclick = () => startRandomFeed();
   el.navRandomFeed.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -3384,11 +3783,190 @@
     savePreference({ play_mode: next });
   };
 
+  const DENOISE_META = {
+    off: { label: "🎙 原声", toast: "已关闭降噪（原声直出）" },
+    mild: { label: "🌬 温和降噪", toast: "已开启温和降底噪（保留背景音与音乐）" },
+    ai: { label: "✨ AI 降噪", toast: "已开启强力 AI 人声提取（RNNoise）" },
+  };
+
+  let _webAudioFilter = null;
+  function _syncWebAudioDenoise(mode) {
+    if (state.nativeMpvActive) return;
+    if (mode === "off" && !_webAudioFilter) return;
+    try {
+      if (!_webAudioFilter && el.mainVideo) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        const ctx = new AC();
+        const src = ctx.createMediaElementSource(el.mainVideo);
+        const hp = ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.value = 10;
+        src.connect(hp);
+        hp.connect(ctx.destination);
+        _webAudioFilter = { ctx, hp };
+      }
+      if (_webAudioFilter) {
+        if (_webAudioFilter.ctx.state === "suspended") {
+          _webAudioFilter.ctx.resume().catch(() => {});
+        }
+        _webAudioFilter.hp.frequency.value = mode === "ai" ? 130 : (mode === "mild" ? 85 : 10);
+      }
+    } catch (_) {}
+  }
+
+  function syncDenoiseUI(mode) {
+    const m = DENOISE_META[mode] ? mode : "off";
+    if (el.btnCtrlDenoise) {
+      el.btnCtrlDenoise.textContent = DENOISE_META[m].label;
+      el.btnCtrlDenoise.classList.toggle("active", m !== "off");
+    }
+    document.querySelectorAll(".denoise-opt-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.denoise === m);
+    });
+    if ($("set-denoise-mode")) {
+      $("set-denoise-mode").value = m;
+    }
+    _syncWebAudioDenoise(m);
+  }
+
+  function applyDenoiseLive(mode) {
+    const m = DENOISE_META[mode] ? mode : "off";
+    syncDenoiseUI(m);
+    if (state.playerOpen && state.nativeMpvActive) {
+      api("/api/mpv/control", {
+        method: "POST",
+        body: JSON.stringify({ target: "main", action: "denoise", mode: m }),
+      }).catch(() => {});
+    }
+  }
+
+  function setDenoiseMode(mode) {
+    const m = DENOISE_META[mode] ? mode : "off";
+    savePreference({ denoise_mode: m });
+    applyDenoiseLive(m);
+    toast(DENOISE_META[m].toast);
+  }
+
+  function updateAbLoopUI() {
+    if (!el.btnCtrlAb) return;
+    const { a, b } = state.abLoop;
+    if (a !== null && b !== null) {
+      el.btnCtrlAb.textContent = `🔁 ${formatDuration(a)}-${formatDuration(b)}`;
+      el.btnCtrlAb.classList.add("active");
+    } else if (a !== null) {
+      el.btnCtrlAb.textContent = `🔁 A:${formatDuration(a)} → ?`;
+      el.btnCtrlAb.classList.add("active");
+    } else {
+      el.btnCtrlAb.textContent = "🔁 A-B";
+      el.btnCtrlAb.classList.remove("active");
+    }
+  }
+
+  function resetAbLoop(syncMpv = true) {
+    state.abLoop = { a: null, b: null };
+    updateAbLoopUI();
+    if (syncMpv && state.nativeMpvActive) {
+      mpvControl("ab_loop", { a: null, b: null });
+    }
+  }
+
+  if (el.btnCtrlAb) {
+    el.btnCtrlAb.onclick = () => {
+      const cur = getPlayerTime();
+      if (state.abLoop.a === null) {
+        state.abLoop.a = cur;
+        state.abLoop.b = null;
+        if (state.nativeMpvActive) mpvControl("ab_loop", { a: cur, b: null });
+        updateAbLoopUI();
+        toast(`已设起点 A (${formatDuration(cur)})，再点一次设终点 B`);
+      } else if (state.abLoop.b === null) {
+        let a = state.abLoop.a;
+        let b = cur;
+        if (Math.abs(b - a) < 0.4) {
+          toast("起点 A 与终点 B 间隔过短，请多播放片刻后再点");
+          return;
+        }
+        if (b < a) {
+          [a, b] = [b, a];
+        }
+        state.abLoop = { a, b };
+        if (state.nativeMpvActive) mpvControl("ab_loop", { a, b });
+        seekPlayerTo(a, true);
+        updateAbLoopUI();
+        toast(`已开启 A-B 循环 (${formatDuration(a)} → ${formatDuration(b)})`);
+      } else {
+        resetAbLoop(true);
+        toast("已取消 A-B 片段循环");
+      }
+    };
+  }
+
+  async function refreshTracksPopover() {
+    if (!el.tracksAudioList || !el.tracksSubList) return;
+    if (el.subScaleSlider) el.subScaleSlider.value = String(state.preferences.sub_scale || 1.0);
+    if (el.subScaleLabel) el.subScaleLabel.textContent = `${Number(state.preferences.sub_scale || 1.0).toFixed(2).replace(/\.00$/, ".0")}x`;
+    if (el.subPosSlider) el.subPosSlider.value = String(state.preferences.sub_pos ?? 100);
+    if (el.subPosLabel) el.subPosLabel.textContent = `${Math.round(Number(state.preferences.sub_pos ?? 100))}%`;
+
+    if (!state.nativeMpvActive) {
+      el.tracksAudioList.innerHTML = `<div class="settings-desc">音轨/内嵌字幕切换仅在桌面硬解内核 (libmpv) 下支持</div>`;
+      el.tracksSubList.innerHTML = "";
+      return;
+    }
+    try {
+      const info = await api("/api/mpv/tracks?target=main");
+      const audios = info.audio || [];
+      el.tracksAudioList.innerHTML = audios.length ? "" : `<div class="settings-desc">无可用音轨</div>`;
+      audios.forEach((tr) => {
+        const b = document.createElement("button");
+        b.className = `track-item-btn ${tr.selected ? "active" : ""}`;
+        const label = tr.title || (tr.lang ? `音轨 #${tr.id} (${tr.lang})` : `音轨 #${tr.id}`);
+        b.textContent = `${tr.selected ? "🔊 " : ""}${label}${tr.codec ? " · " + tr.codec : ""}`;
+        b.onclick = async () => {
+          await mpvControl("set_audio_track", { aid: tr.id });
+          refreshTracksPopover();
+          toast(`已切换至${label}`);
+        };
+        el.tracksAudioList.appendChild(b);
+      });
+
+      const subs = info.sub || [];
+      el.tracksSubList.innerHTML = "";
+      const offBtn = document.createElement("button");
+      const noneSelected = !info.sid || info.sid === "no";
+      offBtn.className = `track-item-btn ${noneSelected ? "active" : ""}`;
+      offBtn.textContent = "🚫 关闭字幕";
+      offBtn.onclick = async () => {
+        await mpvControl("set_sub_track", { sid: "no" });
+        refreshTracksPopover();
+        toast("已关闭字幕");
+      };
+      el.tracksSubList.appendChild(offBtn);
+
+      subs.forEach((tr) => {
+        const b = document.createElement("button");
+        b.className = `track-item-btn ${tr.selected ? "active" : ""}`;
+        const tag = tr.external ? "[外挂] " : "";
+        const label = tr.title || (tr.lang ? `字幕 #${tr.id} (${tr.lang})` : `字幕 #${tr.id}`);
+        b.textContent = `${tag}${label}`;
+        b.onclick = async () => {
+          await mpvControl("set_sub_track", { sid: tr.id });
+          refreshTracksPopover();
+          toast(`已开启字幕: ${label}`);
+        };
+        el.tracksSubList.appendChild(b);
+      });
+    } catch (_) {}
+  }
+
   function hideAllPopovers() {
     el.popoverSpeed.classList.add("hidden");
     el.popoverSort.classList.add("hidden");
     el.popoverRotate.classList.add("hidden");
     el.popoverFit.classList.add("hidden");
+    if (el.popoverDenoise) el.popoverDenoise.classList.add("hidden");
+    if (el.popoverTracks) el.popoverTracks.classList.add("hidden");
   }
 
   function togglePopover(pop) {
@@ -3405,6 +3983,72 @@
   el.btnCtrlRotate.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverRotate); };
   $("btn-side-fit").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverFit); };
   el.btnCtrlFit.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverFit); };
+  if (el.btnCtrlDenoise && el.popoverDenoise) {
+    el.btnCtrlDenoise.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverDenoise); };
+  }
+  if (el.btnCtrlTracks && el.popoverTracks) {
+    el.btnCtrlTracks.onclick = (e) => {
+      e.stopPropagation();
+      togglePopover(el.popoverTracks);
+      if (!el.popoverTracks.classList.contains("hidden")) {
+        refreshTracksPopover();
+      }
+    };
+  }
+  document.querySelectorAll(".denoise-opt-btn").forEach((btn) => {
+    btn.onclick = () => {
+      setDenoiseMode(btn.dataset.denoise || "off");
+      hideAllPopovers();
+    };
+  });
+
+  // Popover-fit tabs (Aspect vs Color) & Color sliders & Subtitle sliders
+  document.querySelectorAll("[data-fit-tab]").forEach((tabBtn) => {
+    tabBtn.onclick = () => {
+      const targetTab = tabBtn.dataset.fitTab;
+      document.querySelectorAll("[data-fit-tab]").forEach((b) => b.classList.toggle("active", b === tabBtn));
+      if ($("fit-pane-aspect")) $("fit-pane-aspect").classList.toggle("hidden", targetTab !== "aspect");
+      if ($("fit-pane-color")) $("fit-pane-color").classList.toggle("hidden", targetTab !== "color");
+    };
+  });
+
+  [el.colorBrightness, el.colorContrast, el.colorSaturation].forEach((slider) => {
+    if (!slider) return;
+    slider.addEventListener("input", () => {
+      setVideoColor(
+        el.colorBrightness ? el.colorBrightness.value : 0,
+        el.colorContrast ? el.colorContrast.value : 0,
+        el.colorSaturation ? el.colorSaturation.value : 0,
+        true
+      );
+    });
+  });
+  if ($("btn-reset-color")) {
+    $("btn-reset-color").onclick = () => {
+      setVideoColor(0, 0, 0, true);
+      toast("已重置画面色彩参数");
+    };
+  }
+  if (el.subScaleSlider) {
+    el.subScaleSlider.addEventListener("input", (e) => {
+      const sc = parseFloat(e.target.value) || 1.0;
+      if (el.subScaleLabel) el.subScaleLabel.textContent = `${sc.toFixed(2).replace(/\.00$/, ".0")}x`;
+      if (state.nativeMpvActive) mpvControl("sub_style", { scale: sc, pos: Number(state.preferences.sub_pos ?? 100) });
+    });
+    el.subScaleSlider.addEventListener("change", (e) => {
+      savePreference({ sub_scale: parseFloat(e.target.value) || 1.0 });
+    });
+  }
+  if (el.subPosSlider) {
+    el.subPosSlider.addEventListener("input", (e) => {
+      const pos = parseInt(e.target.value, 10) || 100;
+      if (el.subPosLabel) el.subPosLabel.textContent = `${pos}%`;
+      if (state.nativeMpvActive) mpvControl("sub_style", { scale: Number(state.preferences.sub_scale || 1.0), pos });
+    });
+    el.subPosSlider.addEventListener("change", (e) => {
+      savePreference({ sub_pos: parseInt(e.target.value, 10) || 100 });
+    });
+  }
 
   // Rotation controls (remembered per video)
   $("btn-rotate-ccw").onclick = () => {
@@ -3504,6 +4148,17 @@
     const vol = parseFloat(e.target.value);
     savePreference({ volume: vol, muted: vol === 0 });
   });
+  const volCtrl = el.volumeSlider ? el.volumeSlider.closest(".volume-control") : null;
+  if (volCtrl) {
+    volCtrl.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = state.preferences.muted ? 0 : Number(state.preferences.volume ?? 0.9);
+      const next = Math.round(Math.max(0, Math.min(1, cur + (e.deltaY < 0 ? 0.05 : -0.05))) * 100) / 100;
+      savePreference({ volume: next, muted: next === 0 });
+      toast(`音量 ${Math.round(next * 100)}%`);
+    }, { passive: false });
+  }
   el.btnMute.onclick = () => {
     const nextMuted = !state.preferences.muted;
     savePreference({ muted: nextMuted });
@@ -3666,7 +4321,9 @@
       if (!el.popoverSpeed.classList.contains("hidden") ||
           !el.popoverSort.classList.contains("hidden") ||
           !el.popoverRotate.classList.contains("hidden") ||
-          !el.popoverFit.classList.contains("hidden")) {
+          !el.popoverFit.classList.contains("hidden") ||
+          (el.popoverDenoise && !el.popoverDenoise.classList.contains("hidden")) ||
+          (el.popoverTracks && !el.popoverTracks.classList.contains("hidden"))) {
         hideAllPopovers();
       } else if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
@@ -4066,7 +4723,7 @@
     }
   });
 
-  // Changelog Modal
+  // Changelog Modal & Settings Center Modal
   $("btn-open-changelog").onclick = async () => {
     openModal("modal-changelog");
     $("changelog-content").textContent = "加载中...";
@@ -4076,6 +4733,150 @@
     } catch (err) {
       $("changelog-content").textContent = `加载失败: ${err.message}`;
     }
+  };
+
+  async function refreshSettingsDiagnostics() {
+    const diagBox = $("set-diag-box");
+    const cacheSum = $("set-cache-summary");
+    if (!diagBox || !cacheSum) return;
+    try {
+      const d = await api("/api/settings/diagnostics");
+      const mpvTxt = d.mpv && d.mpv.available
+        ? `✅ 已启用 (${d.mpv.version || "libmpv"}${d.mpv.hwdec ? " · " + d.mpv.hwdec : ""})`
+        : "⚠️ 未检测到 libmpv，当前使用 WebView 回退";
+      const rtTxt = d.portable_runtime ? "✅ 绿色便携内置 Python 运行时" : `🐍 系统 Python (${d.python_exe || ""})`;
+      const assocTxt = d.assoc_registered ? "✅ 已注册「打开方式」" : "未注册";
+      const icaTxt = d.icaros_installed ? "✅ Icaros 全格式缩略图已安装" : "未安装 Icaros";
+      const dnTxt = d.denoise_model_ready ? "✅ AI 降噪模型已就绪 (RNNoise)" : "⚠️ 仅 DSP 降噪可用";
+      diagBox.innerHTML =
+        `<div><b>播放内核：</b>${escapeHtml(mpvTxt)} · ${escapeHtml(dnTxt)}</div>` +
+        `<div><b>运行环境：</b>${escapeHtml(rtTxt)}</div>` +
+        (d.is_windows ? `<div><b>系统关联：</b>${escapeHtml(assocTxt)} · ${escapeHtml(icaTxt)}</div>` : "");
+      const c = d.caches || {};
+      cacheSum.textContent =
+        `封面缩略图: ${formatBytes(c.thumbs || 0)} · 进度条预览帧: ${formatBytes(c.seek_cache || 0)} · ` +
+        `旧版转码缓存: ${formatBytes(c.hls_cache || 0)} · 分箱扫描缓存: ${formatBytes(c.box_cache || 0)}`;
+    } catch (_) {}
+  }
+
+  function openSettingsModal() {
+    $("set-auto-hide").checked = state.preferences.auto_hide_hud !== false;
+    $("set-hide-delay").value = String(state.preferences.auto_hide_delay || 2.5);
+    $("set-resume-play").checked = Boolean(state.preferences.resume_playback);
+    $("set-seek-preview").checked = state.preferences.seek_preview !== false;
+    if ($("set-denoise-mode")) {
+      $("set-denoise-mode").value = state.preferences.denoise_mode || "off";
+    }
+    $("set-tray-resident").checked = Boolean(state.preferences.tray_resident);
+    openModal("modal-settings");
+    refreshSettingsDiagnostics();
+  }
+
+  if ($("btn-open-settings")) {
+    $("btn-open-settings").onclick = openSettingsModal;
+  }
+  $("set-auto-hide").addEventListener("change", (e) => savePreference({ auto_hide_hud: Boolean(e.target.checked) }));
+  $("set-hide-delay").addEventListener("change", (e) => savePreference({ auto_hide_delay: parseFloat(e.target.value) || 2.5 }));
+  $("set-resume-play").addEventListener("change", (e) => {
+    const val = Boolean(e.target.checked);
+    savePreference({ resume_playback: val });
+    toast(val ? "已开启自动保存播放进度与断点续播" : "已关闭自动保存播放进度");
+  });
+  $("set-seek-preview").addEventListener("change", (e) => savePreference({ seek_preview: Boolean(e.target.checked) }));
+  if ($("set-denoise-mode")) {
+    $("set-denoise-mode").addEventListener("change", (e) => setDenoiseMode(e.target.value || "off"));
+  }
+  $("set-tray-resident").addEventListener("change", (e) => {
+    const val = Boolean(e.target.checked);
+    savePreference({ tray_resident: val });
+    toast(val ? "已开启托盘常驻：关闭窗口将最小化至托盘" : "已关闭托盘常驻：关闭窗口将直接退出");
+  });
+  $("btn-settings-register-assoc").onclick = async () => {
+    try {
+      const res = await api("/api/settings/register-assoc", { method: "POST" });
+      toast(`注册成功！已关联 ${res.extensions_count || 32} 种视频格式`);
+      refreshSettingsDiagnostics();
+    } catch (err) {
+      toast(`注册失败: ${err.message}`);
+    }
+  };
+  $("btn-settings-default-apps").onclick = () => {
+    api("/api/settings/open-default-apps", { method: "POST" }).catch((err) => toast(err.message));
+  };
+  $("btn-settings-open-changelog").onclick = () => {
+    closeModal("modal-settings");
+    $("btn-open-changelog").click();
+  };
+  $("btn-settings-clear-temp").onclick = async () => {
+    const res = await api("/api/settings/clear-cache", {
+      method: "POST",
+      body: JSON.stringify({ targets: ["hls_cache", "seek_cache"] }),
+    });
+    toast(`已清理 ${res.removed || 0} 个临时缓存文件`);
+    refreshSettingsDiagnostics();
+  };
+  $("btn-settings-clear-all").onclick = async () => {
+    const res = await api("/api/settings/clear-cache", {
+      method: "POST",
+      body: JSON.stringify({ targets: ["hls_cache", "seek_cache", "thumbs", "box_cache"] }),
+    });
+    state.boxCache = {};
+    state.thumbBust = Date.now();
+    toast(`已清理全部缓存（共 ${res.removed || 0} 个文件）`);
+    refreshSettingsDiagnostics();
+  };
+
+  // Custom Frameless Window Chrome delegated to vb_window.js
+  if (window.VideoBoxWindow) {
+    window.VideoBoxWindow.initChrome({
+      onChromeChange: () => {
+        if (state.playerOpen && state.nativeMpvActive) {
+          setTimeout(syncMpvBounds, 20);
+        }
+      },
+    });
+  }
+
+  // Auto-hide HUD listeners & Drag-and-Drop visual overlay
+  if (el.playerStage) {
+    ["mousemove", "mousedown", "wheel"].forEach((evt) => {
+      el.playerStage.addEventListener(evt, () => {
+        if (state.playerOpen) wakeHud(false);
+      });
+    });
+    el.playerStage.addEventListener("mouseleave", () => {
+      if (state.playerOpen) scheduleHudHide();
+    });
+  }
+  window.addEventListener("keydown", () => {
+    if (state.playerOpen) wakeHud(false);
+  });
+
+  let _dndDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+      _dndDepth++;
+      if (el.dndDropOverlay) el.dndDropOverlay.classList.remove("hidden");
+    }
+  });
+  window.addEventListener("dragover", (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener("dragleave", () => {
+    _dndDepth = Math.max(0, _dndDepth - 1);
+    if (_dndDepth === 0 && el.dndDropOverlay) el.dndDropOverlay.classList.add("hidden");
+  });
+  window.addEventListener("drop", () => {
+    _dndDepth = 0;
+    if (el.dndDropOverlay) el.dndDropOverlay.classList.add("hidden");
+  });
+
+  window.__vbExternalToast = (msg) => toast(msg);
+  window.__vbOnHideToTray = () => {
+    saveCurrentProgress(false);
+    if (state.playerOpen) closePlayer();
   };
 
   const BOOT_STARTED_AT = performance.now();
@@ -4128,15 +4929,12 @@
 
   window.__vbCheckPendingOpen = () => checkPendingOpenFile();
 
-  // Boot: if opened directly with a video file, start player immediately without waiting on splash or 71-box state
+  // Boot: if opened directly with a video file, start player with lightweight /api/player-config (skipping 71-box scan)
   const bootOpen = window.__VB_BOOT_OPEN__;
   if (bootOpen && Array.isArray(bootOpen.videos) && bootOpen.videos.length) {
     _applyOpenFilePayload(bootOpen);
     dismissSplash(true);
-    loadInitialState().catch((err) => {
-      toast(`初始化失败: ${err.message}`);
-      return null;
-    });
+    loadPlayerConfig().catch(() => {});
   } else {
     Promise.all([
       checkPendingOpenFile(),
@@ -4149,7 +4947,19 @@
     });
   }
   setInterval(checkPendingOpenFile, 1800);
+  setInterval(() => {
+    if (state.playerOpen && state.currentVideo && !isPlayerPaused()) {
+      const now = performance.now();
+      if (now - _lastProgressSaveAt >= 4000) {
+        _lastProgressSaveAt = now;
+        saveCurrentProgress(false);
+      }
+    }
+  }, 2000);
   window.addEventListener("beforeunload", () => {
+    if (state.playerOpen && state.currentVideo) {
+      saveCurrentProgress(false, true);
+    }
     try {
       navigator.sendBeacon(
         "/api/media/release",

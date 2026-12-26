@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from config import (
     BASE_DIR,
@@ -137,6 +137,14 @@ DEFAULT_PREFS = {
     "rename_mode": "disk",    # disk | app
     "add_include_subfolders": True,
     "drawer_open": False,
+    "auto_hide_hud": True,
+    "auto_hide_delay": 2.5,   # 2.0 | 3.0 | 5.0 seconds
+    "resume_playback": False,
+    "seek_preview": True,
+    "tray_resident": False,
+    "denoise_mode": "off",    # off | mild | ai
+    "sub_scale": 1.0,         # 0.5 ~ 2.0
+    "sub_pos": 100,           # 60 ~ 100 (%)
 }
 
 
@@ -152,6 +160,9 @@ class LibraryStore:
                 "preferences": dict(DEFAULT_PREFS),
                 "video_rotations": {},
                 "video_stretches": {},
+                "video_colors": {},
+                "playback_positions": {},
+                "recent_history": [],
                 "video_aliases": {},
                 "favorites": [],
                 "video_likes": {},
@@ -161,9 +172,11 @@ class LibraryStore:
         )
         if "boxes" not in self._data or not isinstance(self._data["boxes"], list):
             self._data["boxes"] = []
-        for dict_key in ("video_rotations", "video_stretches", "video_aliases", "video_likes", "video_comments"):
+        for dict_key in ("video_rotations", "video_stretches", "video_colors", "playback_positions", "video_aliases", "video_likes", "video_comments"):
             if dict_key not in self._data or not isinstance(self._data[dict_key], dict):
                 self._data[dict_key] = {}
+        if "recent_history" not in self._data or not isinstance(self._data["recent_history"], list):
+            self._data["recent_history"] = []
         if "favorites" not in self._data or not isinstance(self._data["favorites"], list):
             self._data["favorites"] = []
         else:
@@ -188,6 +201,7 @@ class LibraryStore:
         self._summaries: Dict[str, Dict[str, Any]] = _read_json(BOX_SUMMARIES_FILE, {})
         if not isinstance(self._summaries, dict):
             self._summaries = {}
+        self._raw_box_caches: Dict[str, Dict[str, Any]] = {}
         self._video_index: Dict[str, str] = {}  # video_id -> absolute path
 
     def _ensure_meta_cache(self) -> Dict[str, Dict[str, Any]]:
@@ -277,6 +291,141 @@ class LibraryStore:
                 stretches[video_id] = dict(res)
             self._save_library()
             return res
+
+    def get_all_video_colors(self) -> Dict[str, Dict[str, int]]:
+        with self._lock:
+            out: Dict[str, Dict[str, int]] = {}
+            for vid, val in (self._data.get("video_colors") or {}).items():
+                if isinstance(val, dict):
+                    out[vid] = {
+                        "brightness": max(-50, min(50, int(val.get("brightness", 0) or 0))),
+                        "contrast": max(-50, min(50, int(val.get("contrast", 0) or 0))),
+                        "saturation": max(-50, min(50, int(val.get("saturation", 0) or 0))),
+                    }
+            return out
+
+    def get_video_color(self, video_id: str) -> Dict[str, int]:
+        with self._lock:
+            val = (self._data.get("video_colors") or {}).get(video_id)
+            if isinstance(val, dict):
+                return {
+                    "brightness": max(-50, min(50, int(val.get("brightness", 0) or 0))),
+                    "contrast": max(-50, min(50, int(val.get("contrast", 0) or 0))),
+                    "saturation": max(-50, min(50, int(val.get("saturation", 0) or 0))),
+                }
+            return {"brightness": 0, "contrast": 0, "saturation": 0}
+
+    def set_video_color(
+        self, video_id: str, brightness: int = 0, contrast: int = 0, saturation: int = 0
+    ) -> Dict[str, int]:
+        b = max(-50, min(50, int(brightness or 0)))
+        c = max(-50, min(50, int(contrast or 0)))
+        s = max(-50, min(50, int(saturation or 0)))
+        with self._lock:
+            colors = self._data.setdefault("video_colors", {})
+            if b == 0 and c == 0 and s == 0:
+                colors.pop(video_id, None)
+                res = {"brightness": 0, "contrast": 0, "saturation": 0}
+            else:
+                res = {"brightness": b, "contrast": c, "saturation": s}
+                colors[video_id] = dict(res)
+            self._save_library()
+            return res
+
+    def get_all_playback_positions(self) -> Dict[str, Dict[str, Any]]:
+        with self._lock:
+            out: Dict[str, Dict[str, Any]] = {}
+            for vid, val in (self._data.get("playback_positions") or {}).items():
+                if isinstance(val, dict):
+                    out[vid] = {
+                        "pos": float(val.get("pos", 0.0) or 0.0),
+                        "duration": float(val.get("duration", 0.0) or 0.0),
+                        "updated_at": float(val.get("updated_at", 0.0) or 0.0),
+                    }
+            return out
+
+    def get_playback_position(self, video_id: str) -> Dict[str, float]:
+        with self._lock:
+            val = (self._data.get("playback_positions") or {}).get(video_id)
+            if isinstance(val, dict):
+                return {
+                    "pos": float(val.get("pos", 0.0) or 0.0),
+                    "duration": float(val.get("duration", 0.0) or 0.0),
+                    "updated_at": float(val.get("updated_at", 0.0) or 0.0),
+                }
+            return {"pos": 0.0, "duration": 0.0, "updated_at": 0.0}
+
+    def set_playback_position(
+        self,
+        video_id: str,
+        pos: float,
+        duration: float = 0.0,
+        ended: bool = False,
+        record_recent: bool = True,
+    ) -> Dict[str, Any]:
+        p = max(0.0, float(pos or 0.0))
+        dur = max(0.0, float(duration or 0.0))
+        now = time.time()
+        with self._lock:
+            save_enabled = bool((self._data.get("preferences") or {}).get("resume_playback", False))
+            positions = self._data.setdefault("playback_positions", {})
+            finished = ended or (dur > 15.0 and p >= dur * 0.95)
+            if not save_enabled:
+                saved = {"pos": 0.0, "duration": round(dur, 2), "updated_at": now}
+            elif finished or p < 3.0:
+                positions.pop(video_id, None)
+                saved = {"pos": 0.0, "duration": round(dur, 2), "updated_at": now}
+            else:
+                saved = {"pos": round(p, 2), "duration": round(dur, 2), "updated_at": now}
+                positions[video_id] = saved
+
+            if record_recent:
+                self._upsert_recent_locked(video_id, saved["pos"], dur, now)
+            if save_enabled or record_recent:
+                self._save_library()
+            return saved
+
+    def _upsert_recent_locked(self, video_id: str, pos: float, duration: float, played_at: float) -> None:
+        file_path = self._video_index.get(video_id)
+        if not file_path or not os.path.isfile(file_path):
+            return
+        hist = [h for h in (self._data.get("recent_history") or []) if isinstance(h, dict) and h.get("video_id") != video_id]
+        portable_p = to_portable_path(file_path)
+        entry = {
+            "video_id": video_id,
+            "path": portable_p,
+            "name": self._data.get("video_aliases", {}).get(video_id) or os.path.splitext(os.path.basename(file_path))[0],
+            "played_at": played_at,
+            "pos": round(pos, 2),
+            "duration": round(duration, 2),
+        }
+        hist.insert(0, entry)
+        self._data["recent_history"] = hist[:60]
+
+    def list_recent_videos(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            hist = list(self._data.get("recent_history") or [])
+            positions = dict(self._data.get("playback_positions") or {})
+        out: List[Dict[str, Any]] = []
+        for h in hist:
+            raw_path = h.get("path") or ""
+            abs_path = resolve_portable_path(raw_path)
+            if not abs_path or not os.path.isfile(abs_path):
+                continue
+            rec = self._build_external_video_record(abs_path, box_name="最近播放", box_id=None)
+            if not rec:
+                continue
+            vid = rec["id"]
+            pos_info = positions.get(vid) or {}
+            rec["played_at"] = float(h.get("played_at") or rec["mtime"])
+            rec["resume_pos"] = float(pos_info.get("pos", h.get("pos", 0.0)) or 0.0)
+            out.append(rec)
+        return out
+
+    def clear_recent_videos(self) -> None:
+        with self._lock:
+            self._data["recent_history"] = []
+            self._save_library()
 
     def get_user_profile(self) -> Dict[str, Any]:
         with self._lock:
@@ -598,6 +747,12 @@ class LibraryStore:
         except Exception:
             pass
         with self._lock:
+            self._raw_box_caches[box_id] = {
+                "box_id": box_id,
+                "cached_at": payload["cached_at"],
+                **summary,
+                "videos": [dict(x) for x in portable_videos],
+            }
             self._summaries[box_id] = summary
             self._save_summaries()
 
@@ -605,14 +760,20 @@ class LibraryStore:
         box = self.get_box(box_id)
         if not box:
             return None
-        cache_path = self._box_cache_path(box_id)
-        if not cache_path.exists():
-            return None
-        data = _read_json(cache_path, None)
-        if not isinstance(data, dict) or not isinstance(data.get("videos"), list):
-            return None
+        with self._lock:
+            raw = self._raw_box_caches.get(box_id)
+        if raw is None:
+            cache_path = self._box_cache_path(box_id)
+            if not cache_path.exists():
+                return None
+            raw = _read_json(cache_path, None)
+            if not isinstance(raw, dict) or not isinstance(raw.get("videos"), list):
+                return None
+            with self._lock:
+                self._raw_box_caches[box_id] = raw
 
-        videos = data["videos"]
+        videos = [dict(v) for v in raw["videos"] if isinstance(v, dict)]
+        data = raw
         box_root = box["path"]
         exists = os.path.isdir(box_root)
         with self._lock:
@@ -725,6 +886,8 @@ class LibraryStore:
                 v.update(upd)
                 changed = True
         if changed:
+            with self._lock:
+                self._raw_box_caches.pop(box_id, None)
             try:
                 _atomic_write_json(cache_path, data)
             except Exception:
@@ -743,6 +906,7 @@ class LibraryStore:
             except Exception:
                 pass
             with self._lock:
+                self._raw_box_caches.pop(box_id, None)
                 self._summaries.pop(box_id, None)
                 self._save_summaries()
         return changed
@@ -979,6 +1143,24 @@ class LibraryStore:
             if video_id in stretches and new_id != video_id:
                 stretches[new_id] = stretches.pop(video_id)
 
+            colors = self._data.setdefault("video_colors", {})
+            if video_id in colors and new_id != video_id:
+                colors[new_id] = colors.pop(video_id)
+            self._raw_box_caches.clear()
+
+            positions = self._data.setdefault("playback_positions", {})
+            if video_id in positions and new_id != video_id:
+                positions[new_id] = positions.pop(video_id)
+
+            if new_id != video_id:
+                new_portable = to_portable_path(new_path)
+                new_alias = os.path.splitext(os.path.basename(new_path))[0]
+                for h in (self._data.get("recent_history") or []):
+                    if isinstance(h, dict) and h.get("video_id") == video_id:
+                        h["video_id"] = new_id
+                        h["path"] = new_portable
+                        h["name"] = new_alias
+
             if new_id != video_id:
                 favs = self._data["favorites"]
                 if video_id in favs:
@@ -1083,6 +1265,31 @@ class LibraryStore:
             "boxes": list(matched_boxes.values()),
             "videos": matched_videos,
         }
+
+    def list_cached_video_ids(self) -> Set[str]:
+        """Collect known video IDs from saved box caches, index, favorites, and recent history."""
+        ids: Set[str] = set()
+        with self._lock:
+            ids.update(self._video_index.keys())
+            ids.update(self._data.get("favorites") or [])
+            for h in (self._data.get("recent_history") or []):
+                if isinstance(h, dict) and h.get("video_id"):
+                    ids.add(h["video_id"])
+            box_ids = [b["id"] for b in self._data.get("boxes", [])]
+        for bid in box_ids:
+            try:
+                raw = self._raw_box_caches.get(bid)
+                if raw is None:
+                    cp = self._box_cache_path(bid)
+                    if cp.is_file():
+                        raw = _read_json(cp, None)
+                if isinstance(raw, dict):
+                    for v in raw.get("videos") or []:
+                        if isinstance(v, dict) and v.get("id"):
+                            ids.add(v["id"])
+            except Exception:
+                pass
+        return ids
 
     def preview_batch_folders(self, parent_path: str) -> List[Dict[str, Any]]:
         abs_parent = resolve_portable_path(parent_path)

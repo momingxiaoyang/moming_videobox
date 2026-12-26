@@ -7,13 +7,16 @@ PORTABLE_ROOT = BASE_DIR.parent
 DATA_DIR = BASE_DIR / "data"
 THUMBS_DIR = DATA_DIR / "thumbs"
 HLS_CACHE_DIR = DATA_DIR / "hls_cache"
+SEEK_CACHE_DIR = DATA_DIR / "seek_cache"
 BOX_CACHE_DIR = DATA_DIR / "box_cache"
 LIBRARY_FILE = DATA_DIR / "library.json"
+DENOISE_MODEL_PATH = BASE_DIR / "lib" / "models" / "bd.rnnn"
+DENOISE_MODES = ("off", "mild", "ai")
 
 IS_WINDOWS = os.name == "nt"
 IS_MACOS = sys.platform == "darwin"
 
-for _d in (DATA_DIR, THUMBS_DIR, HLS_CACHE_DIR, BOX_CACHE_DIR):
+for _d in (DATA_DIR, THUMBS_DIR, HLS_CACHE_DIR, SEEK_CACHE_DIR, BOX_CACHE_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 # Broad coverage of virtually all local video file formats.
@@ -46,6 +49,8 @@ def is_direct_play(ext: str, vcodec: str, acodec: str) -> bool:
 
 HLS_SEGMENT_DURATION = 4.0
 HLS_CACHE_MAX_BYTES = 800 * 1024 * 1024  # 800 MB LRU cap
+SEEK_CACHE_MAX_BYTES = 160 * 1024 * 1024  # 160 MB LRU cap
 SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0]
 COVER_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+SUBTITLE_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"}
 

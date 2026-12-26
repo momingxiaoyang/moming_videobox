@@ -1,6 +1,5 @@
 flask>=2.3.0
 pywebview>=4.4
 av>=11.0
-imageio-ffmpeg>=0.4.9
 Pillow>=10.0
 python-mpv>=1.0.8

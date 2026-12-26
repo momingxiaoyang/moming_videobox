@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="{{ 'desktop-frameless' if desktop_frameless else '' }}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -59,9 +59,17 @@
       opacity: 1;
       pointer-events: auto;
     }
+    .mini-stage.hud-idle {
+      cursor: none !important;
+    }
+    .mini-stage.hud-idle .mini-top-bar,
+    .mini-stage.hud-idle .mini-bottom-bar {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
     .mini-top-bar {
       top: 0;
-      padding: 8px 10px 20px;
+      padding: 10px 10px 20px;
       background: linear-gradient(180deg, rgba(0,0,0,0.78) 0%, transparent 100%);
       display: flex;
       align-items: center;
@@ -192,9 +200,64 @@
       z-index: 20;
       pointer-events: none;
     }
+    html.desktop-frameless body::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: 9995;
+      pointer-events: none;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: inset 0 1px 0 rgba(254, 44, 85, 0.32);
+    }
+    html.desktop-frameless .mini-title {
+      cursor: move;
+      padding: 2px 0;
+    }
+    .mini-win-btn {
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(18, 20, 28, 0.72);
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .mini-win-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+    .mini-win-close:hover { background: #e81123; border-color: #e81123; color: #fff; }
+    .mini-resize-edges { display: none; }
+    html.desktop-frameless .mini-resize-edges {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      pointer-events: none;
+    }
+    .mini-edge { position: fixed; pointer-events: auto; }
+    .mini-edge-n { top: 0; left: 6px; right: 6px; height: 4px; cursor: ns-resize; }
+    .mini-edge-s { bottom: 0; left: 6px; right: 6px; height: 5px; cursor: ns-resize; }
+    .mini-edge-w { top: 6px; bottom: 6px; left: 0; width: 5px; cursor: ew-resize; }
+    .mini-edge-e { top: 6px; bottom: 6px; right: 0; width: 5px; cursor: ew-resize; }
+    .mini-edge-nw { top: 0; left: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+    .mini-edge-ne { top: 0; right: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+    .mini-edge-sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+    .mini-edge-se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: nwse-resize; }
   </style>
 </head>
 <body>
+  <div id="mini-resize-edges" class="mini-resize-edges" aria-hidden="true">
+    <div class="mini-edge mini-edge-n" data-edge="n"></div>
+    <div class="mini-edge mini-edge-s" data-edge="s"></div>
+    <div class="mini-edge mini-edge-w" data-edge="w"></div>
+    <div class="mini-edge mini-edge-e" data-edge="e"></div>
+    <div class="mini-edge mini-edge-nw" data-edge="nw"></div>
+    <div class="mini-edge mini-edge-ne" data-edge="ne"></div>
+    <div class="mini-edge mini-edge-sw" data-edge="sw"></div>
+    <div class="mini-edge mini-edge-se" data-edge="se"></div>
+  </div>
   <div id="mini-stage" class="mini-stage">
     <video id="mini-video" playsinline preload="auto"></video>
     <div id="mini-loading" class="mini-loading">
@@ -211,6 +274,10 @@
         {% if win_id %}
         <button id="btn-mini-topmost" class="mini-pill" title="窗口置顶">📌 置顶</button>
         {% endif %}
+        {% if desktop_frameless %}
+        <button id="btn-mini-win-min" class="mini-win-btn" title="最小化">─</button>
+        <button id="btn-mini-win-close" class="mini-win-btn mini-win-close" title="关闭小窗">✕</button>
+        {% endif %}
       </div>
     </div>
 
@@ -226,6 +293,7 @@
           <span id="mini-time" class="time-txt">00:00 / 00:00</span>
         </div>
         <div class="ctrl-right">
+          <button id="btn-mini-denoise" class="mini-pill" title="切换实时音频降噪：关闭 / 温和降底噪 / AI人声提取">🎙 原声</button>
           <button id="btn-mini-loop" class="mini-pill active" title="循环播放">🔂 循环</button>
           <button id="btn-mini-speed" class="mini-pill" title="切换倍速">1x</button>
           <button id="btn-mini-mute" class="ctrl-btn" title="静音 (M)">🔊</button>
@@ -251,6 +319,13 @@
       let curStretch = { x: 1.0, y: 1.0 };
       let curSpeed = INIT_SPEED;
       let holdBoostSpeed = 2;
+      let curDenoise = "off";
+      const DENOISE_ORDER = ["off", "mild", "ai"];
+      const DENOISE_LABELS = {
+        off: { text: "🎙 原声", toast: "降噪已关闭（原声直出）" },
+        mild: { text: "🌬 温和", toast: "温和降底噪（保留背景音）" },
+        ai: { text: "✨ AI降噪", toast: "强力 AI 人声提取" },
+      };
       let durFallback = 0;
       let isLoop = true;
       let isTopmost = false;
@@ -273,6 +348,7 @@
       const progFill = document.getElementById("mini-progress-fill");
       const timeEl = document.getElementById("mini-time");
       const btnPlay = document.getElementById("btn-mini-play");
+      const btnDenoise = document.getElementById("btn-mini-denoise");
       const btnLoop = document.getElementById("btn-mini-loop");
       const btnSpeed = document.getElementById("btn-mini-speed");
       const btnMute = document.getElementById("btn-mini-mute");
@@ -299,6 +375,14 @@
         const m = Math.floor(s / 60);
         const r = s % 60;
         return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+      }
+
+      function syncMiniDenoiseUI() {
+        const meta = DENOISE_LABELS[curDenoise] || DENOISE_LABELS.off;
+        if (btnDenoise) {
+          btnDenoise.textContent = meta.text;
+          btnDenoise.classList.toggle("active", curDenoise !== "off");
+        }
       }
 
       function mpvCtrl(action, extra = {}) {
@@ -402,9 +486,11 @@
 
         try {
           const stResp = await fetch("/api/state").then((r) => r.json()).catch(() => null);
-          if (stResp && stResp.preferences && Number(stResp.preferences.long_press_speed) === 3) {
-            holdBoostSpeed = 3;
+          if (stResp && stResp.preferences) {
+            if (Number(stResp.preferences.long_press_speed) === 3) holdBoostSpeed = 3;
+            if (DENOISE_LABELS[stResp.preferences.denoise_mode]) curDenoise = stResp.preferences.denoise_mode;
           }
+          syncMiniDenoiseUI();
           const resp = await fetch(`/api/video/${VIDEO_ID}/stream-info`);
           const info = await resp.json();
           if (!resp.ok) throw new Error(info.error || "加载失败");
@@ -448,6 +534,7 @@
                 video_scale: 1.0,
                 video_w: mpvW,
                 video_h: mpvH,
+                denoise_mode: curDenoise,
                 bounds: { x: r.left, y: r.top, w: r.width, h: r.height },
               }),
             }).then((r2) => r2.json());
@@ -548,6 +635,16 @@
         btnLoop.classList.toggle("active", isLoop);
         showToast(isLoop ? "已开启循环" : "已关闭循环");
       };
+
+      if (btnDenoise) {
+        btnDenoise.onclick = () => {
+          const idx = DENOISE_ORDER.indexOf(curDenoise);
+          curDenoise = DENOISE_ORDER[(idx + 1) % DENOISE_ORDER.length];
+          syncMiniDenoiseUI();
+          if (nativeMpv) mpvCtrl("denoise", { mode: curDenoise });
+          showToast((DENOISE_LABELS[curDenoise] || DENOISE_LABELS.off).toast);
+        };
+      }
 
       btnSpeed.onclick = () => {
         const i = SPEEDS.indexOf(curSpeed);
@@ -709,6 +806,14 @@
           if (nativeMpv) mpvCtrl("seek_rel", { delta: -5 });
           else videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - 5);
         }
+        else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault();
+          const cur = nativeMpv ? mpvVol : (videoEl.muted ? 0 : videoEl.volume);
+          const next = Math.max(0, Math.min(1, cur + (e.key === "ArrowUp" ? 0.05 : -0.05)));
+          volSlider.value = String(next);
+          volSlider.dispatchEvent(new Event("input"));
+          showToast(`音量 ${Math.round(next * 100)}%`);
+        }
         else if (e.key === "m" || e.key === "M") btnMute.click();
         else if (e.key === "r" || e.key === "R") btnRotate.click();
         else if (e.key === "f" || e.key === "F") btnFs.click();
@@ -725,6 +830,61 @@
           }
         }
       });
+
+      let hideTimer = null;
+      function wakeMiniHud() {
+        stage.classList.remove("hud-idle");
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          const isPausedNow = nativeMpv ? mpvPaused : videoEl.paused;
+          if (!isPausedNow) stage.classList.add("hud-idle");
+        }, 2500);
+      }
+      stage.addEventListener("mousemove", wakeMiniHud);
+      stage.addEventListener("mousedown", wakeMiniHud);
+      stage.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        wakeMiniHud();
+        const cur = nativeMpv ? mpvVol : (videoEl.muted ? 0 : videoEl.volume);
+        const next = Math.round(Math.max(0, Math.min(1, cur + (e.deltaY < 0 ? 0.05 : -0.05))) * 100) / 100;
+        volSlider.value = String(next);
+        volSlider.dispatchEvent(new Event("input"));
+        showToast(`音量 ${Math.round(next * 100)}%`);
+      }, { passive: false });
+      stage.addEventListener("mouseleave", () => {
+        if (hideTimer) clearTimeout(hideTimer);
+        stage.classList.remove("hud-idle");
+      });
+
+      if (document.documentElement.classList.contains("desktop-frameless")) {
+        const sendMiniWin = (action, extra = {}) => fetch("/api/window/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target: "mini", win_id: WIN_ID, action, ...extra }),
+        }).catch(() => {});
+
+        const miniTitle = document.getElementById("mini-title");
+        if (miniTitle) {
+          miniTitle.addEventListener("mousedown", (e) => {
+            if (e.button === 0 && e.detail === 1) sendMiniWin("drag");
+          });
+          miniTitle.addEventListener("dblclick", (e) => {
+            if (e.button === 0) sendMiniWin("toggle_maximize");
+          });
+        }
+        const bMin = document.getElementById("btn-mini-win-min");
+        const bCls = document.getElementById("btn-mini-win-close");
+        if (bMin) bMin.onclick = () => sendMiniWin("minimize");
+        if (bCls) bCls.onclick = () => sendMiniWin("close");
+        document.querySelectorAll("#mini-resize-edges [data-edge]").forEach((elEdge) => {
+          elEdge.addEventListener("mousedown", (e) => {
+            if (e.button === 0) {
+              e.preventDefault();
+              sendMiniWin("resize", { edge: elEdge.dataset.edge });
+            }
+          });
+        });
+      }
 
       boot();
     })();

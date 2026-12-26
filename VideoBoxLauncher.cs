@@ -289,6 +289,17 @@ class Program
 
     static string FindPythonw(string baseDir)
     {
+        // Prefer bundled portable runtime next to VideoBox.exe for zero-dependency execution
+        string[] bundledCandidates = new string[]
+        {
+            Path.Combine(baseDir, @"runtime\pythonw.exe"),
+            Path.Combine(baseDir, "pythonw.exe")
+        };
+        foreach (string c in bundledCandidates)
+        {
+            if (IsValidPythonw(c)) return c;
+        }
+
         string hintFile = Path.Combine(baseDir, ".win_pythonw.txt");
         if (File.Exists(hintFile))
         {

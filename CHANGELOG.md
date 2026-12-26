@@ -4,6 +4,89 @@
 
 ---
 
+## [v4.9] 2026-12-26 21:25
+### 全面性能优化、播放功能补全与工程重构
+- **绿色便携包瘦身 ~100 MB & 缓存自动回收**：
+  - 移除冗余的 `imageio-ffmpeg` 依赖（不再随包携带双份 FFmpeg 二进制），改用内存中的 **PyAV (`av`)** 直接解码生成进度条悬停预览帧（`get_or_create_seek_preview` 消除进程冷启动延迟），并新增 `cleanup_stale_caches()` 在桌面端 `libmpv` 启动后自动在后台清理遗留的 `hls_cache` 旧版切片及超过 7 天的孤立废封面。
+- **播放器刚需能力补全（基于原生 `libmpv`）**：
+  - **多音轨 & 字幕轨切换与样式调节**：自动匹配同目录 `.srt/.ass/.vtt`（`sub-auto=fuzzy`），新增底栏「💬 字幕/音轨」浮层支持切换音轨、开启/关闭字幕及实时滑块调节字幕字号与垂直位置。
+  - **实时画面色彩微调（单视频记忆）**：在「📐 自适应」面板新增「🎨 画面色彩」分页，支持硬件级实时调节**亮度、对比度、饱和度**（`-50 ~ +50`），持久化保存并于磁盘重命名时自动迁移（浏览器模式同步支持 CSS `filter`）。
+  - **A-B 片段循环**：底栏新增「🔁 A-B」按钮，一键标记起点 A 与终点 B 区间循环播放。
+  - **音量快捷调节**：主播放器悬停音量区支持滚轮微调音量（`±5%`）；独立小窗新增 `↑ / ↓` 方向键与滚轮调节音量。
+- **模块化重构、搜索内存缓存 & macOS 暗色外观**：
+  - 将桌面端跨平台窗体与 Win32 Chrome 逻辑独立拆分至 [window_host.py](file:///G:/secert/VideoBox/window_host.py) 与 [vb_window.js](file:///G:/secert/VideoBox/static/js/vb_window.js)（同步补充 macOS `NSAppearanceNameDarkAqua` 暗色标题栏支持）；在 [storage.py](file:///G:/secert/VideoBox/storage.py) 中新增收纳箱分箱扫描内存缓存 `_raw_box_caches`，连续全局搜索不再重复读取磁盘 JSON。
+
+---
+
+## [v4.8] 2026-12-26 20:15
+### 界面与窗口边缘美化（自定义暗色无边框标题栏）
+- **彻底告别 Windows 浅色主题自带的白色标题栏**：
+  - 在 [app.py](file:///G:/secert/VideoBox/app.py) 中为桌面主窗口与多开独立小窗启用 `frameless=True + shadow=True` 无边框阴影窗口，并在 `before_show` 与 `shown` 阶段通过 Win32 `DwmSetWindowAttribute` 强制开启暗色窗框/圆角并保留任务栏最小化/最大化与工作区不遮挡任务栏边界（`MaximizedBounds = WorkingArea`）。
+  - 在 [index.html](file:///G:/secert/VideoBox/templates/index.html)、[app.css](file:///G:/secert/VideoBox/static/css/app.css) 与 [app.js](file:///G:/secert/VideoBox/static/js/app.js) 中打造一体化 `34px` 暗色玻璃自定义标题栏（含粉色应用图标、实时播放片名显示、拖拽移动/双击最大化/最小化/关闭按钮）、四边与四角 `8` 向原生级流畅缩放热区，以及全周细腻微光描边（最大化与全屏时自动隐藏以实现贴边沉浸；播放层、弹窗、拖拽遮罩与吐司均自动避让标题栏不遮挡）。
+  - 同步优化多开小窗 [mini_player.html](file:///G:/secert/VideoBox/templates/mini_player.html)，升级为悬浮微光边框与一体式拖动/最小化/关闭控制，观感更统一精致。
+
+---
+
+## [v4.7] 2026-12-26 20:05
+### 功能精简
+- **移除实验性 `DeepFilterNet3` 档位**：
+  - 经过实测对比，DeepFilterNet3 会过度抑制非人声的背景声音与环境音且需额外携带 `25.7 MB` 二进制及离线音轨缓存，决定下线该试验档位：删除 `lib/win/deep-filter.exe`、`data/denoise_cache/`、`prepare_deepfilter_audio()`、`/api/video/<id>/denoise-prepare` 及相关 UI 选项。
+  - 保留更轻量直观的三档实时降噪开关（**关闭 / 温和降底噪 `highpass+afftdn` / 轻量 AI `RNNoise` `arnndn`**）。
+
+---
+
+## [v4.6] 2026-12-26 20:05
+### 音频体验升级（实验性接入对比）：DeepFilterNet3 高保真 AI 降噪
+- **新增第 4 档高保真 AI 降噪「🚀 DeepFilterNet3（Rust 独立引擎）」**：
+  - 针对内置 DSP 滤镜（`afftdn`）在抑制底噪时容易连带削弱人声高频的问题，引入 `Rikorose/DeepFilterNet v0.5.6` 官方编译的独立 Rust 二进制组件 `lib/win/deep-filter.exe`（约 `25.7 MB`，零 Python/PyTorch 依赖）。
+  - 在 [media.py](file:///G:/secert/VideoBox/media.py) 中新增 `prepare_deepfilter_audio()`（自动通过 `-D` 帧延迟补偿对齐音画同步，生成并 LRU 缓存于 `data/denoise_cache/`，上限 `300 MB`）；实测 30s 48kHz 双声道视频处理耗时约 `2.1s`（约 `14.4x` 实时速度）。
+  - 在 [mpv_host.py](file:///G:/secert/VideoBox/mpv_host.py) 与 [app.py](file:///G:/secert/VideoBox/app.py) 中通过 `libmpv` `audio_add` + `aid` 动态挂载并热切换外部降噪音轨，无需中断视频画面即可实时在 **「原声 / 温和降底噪 / 轻量 RNNoise / DeepFilterNet3」** 四档间 A/B 试听对比，并在设置中心显示引擎状态、处理耗时与缓存清理开关。
+
+---
+
+## [v4.5.1] 2026-12-26 19:52
+### 问题修复
+- **修复桌面主窗口点击关闭按钮无法关闭的 Bug**：
+  - 修复 [app.py](file:///G:/secert/VideoBox/app.py) 中 `pywebview` `events.closing` 回调返回值逻辑反转问题（`pywebview` 的 `Event.set()` 以返回 `False` 表示取消关闭、`None`/`True` 才允许正常关闭）：常规关闭时改为返回 `None` 正常退出；仅在开启「托盘常驻」时异步停播并隐藏窗口后返回 `False` 保留至右下角托盘。
+
+---
+
+## [v4.5] 2026-12-26 19:50
+### 音频体验升级：实时环境降噪（录制杂音抑制）
+- **新增三档实时音频降噪（默认关闭，支持播放中热切换）**：
+  - 在主播放器底栏「🎙 原声」弹出菜单、独立小窗底栏及左下角「⚙ 设置」中新增降噪模式切换并持久化偏好（默认 `off`）：
+    - **关闭（原声直出）**：不做任何滤波处理，保持原音轨。
+    - **温和降底噪（`highpass=f=80 + afftdn`）**：保留自然环境音和音乐，过滤低频嗡嗡声、电风扇与电流底噪。
+    - **强力 AI 人声提取（`highpass=f=80 + arnndn` + RNNoise `bd.rnnn`）**：随包集成约 `293 KB` 的开源 `RNNoise` 模型（`lib/models/bd.rnnn`），纯 CPU 毫秒级实时抑制室内/户外录制杂音并突出人声；在 `--web` 网页回退模式下同步提供轻量 Web Audio 高通滤波兜底。
+- **便携打包同步与默认设置调整**：
+  - 在 [build_portable.py](file:///G:/secert/VideoBox/build_portable.py) 中同步打包 `lib/models/bd.rnnn` 至绿色版目录；同步将「自动保存播放进度（断点续播）」默认设为关闭，用户可在「⚙ 设置」按需开启。
+
+---
+
+## [v4.4] 2026-12-26 11:30
+### 播放交互与观影纯净度升级
+- **无操作自动隐藏 HUD 与鼠标指针（观影纯净模式）**：
+  - 在 [app.js](file:///G:/secert/VideoBox/static/js/app.js)、[app.css](file:///G:/secert/VideoBox/static/css/app.css) 与 [mini_player.html](file:///G:/secert/VideoBox/templates/mini_player.html) 中新增主播放器与多开小窗的鼠标静止自动隐藏控制：暂停时、展开收纳箱/弹窗、悬停弹层及拖动进度条期间保持显示，静止超过设定时长（`2s / 2.5s / 3s / 5s` 可调）后平滑淡出操作浮层与光标。
+- **断点续播记忆 & 🕒 最近播放列表（默认关闭，可在设置中开启）**：
+  - 在 [storage.py](file:///G:/secert/VideoBox/storage.py) 与 [app.py](file:///G:/secert/VideoBox/app.py) 中新增 `playback_positions`、`recent_history` 及 `/api/video/<id>/progress`、`/api/recent` 接口；磁盘重命名视频时自动迁移历史与断点进度；为照顾不喜欢自动记忆进度的用户，**「自动保存播放进度（断点续播）」默认设为关闭**，在左下角「⚙ 设置」中开启后即可自动记录进度（超过 3 秒且 `< 95%`）并支持下次续播与「从头播放」胶囊提示。
+  - 左侧边栏新增「🕒 最近播放」视图，展示最近看过的视频卡片、续播时间标签及一键「连续播放 / 清空记录」。
+- **拖拽即播 & 外挂字幕动态加载**：
+  - 在 [app.py](file:///G:/secert/VideoBox/app.py) 与 [mpv_host.py](file:///G:/secert/VideoBox/mpv_host.py) 中接入 `pywebview` 原生 `DOMEventHandler` `drop` 事件与 `player.sub_add()`，支持将电脑中的视频文件、文件夹（打开同目录队列）及 `.srt`/`.ass`/`.ssa`/`.vtt`/`.sub`/`.idx` 外挂字幕直接拖入窗口播放或挂载（附全屏拖放提示遮罩）。
+- **进度条悬停画面缩略图预览**：
+  - 在 [media.py](file:///G:/secert/VideoBox/media.py) 与 [app.py](file:///G:/secert/VideoBox/app.py) 中新增 `GET /api/video/<id>/seek-thumb?t=...`（按 `2s` 时间桶量化提取 `240px` 轻量预览帧，写入 `data/seek_cache/` 并按 `160 MB` 上限自动 LRU 淘汰），配合前端 `85ms` 防抖悬停预览卡实现毫秒级画面预览。
+
+### 轻量化启动、设置中心与绿色免装环境分发
+- **独立绿色免装环境打包（零 Python / Anaconda 依赖）**：
+  - 新增 [build_portable.py](file:///G:/secert/VideoBox/build_portable.py) 一键整合官方 Python 3.12 Embeddable、离线二进制依赖包与 `lib/win/libmpv-2.dll` 输出至 `dist/VideoBox_Portable/`（不含个人 `data/library.json`）；同步升级 [VideoBoxLauncher.cs](file:///G:/secert/VideoBox/VideoBoxLauncher.cs) 与 `VideoBox.exe` 优先加载 `.\runtime\pythonw.exe`，复制到任意 Windows 电脑双击即可使用。
+- **外部打开超轻启动（`/api/player-config`） & 懒加载**：
+  - 新增轻量配置接口 `GET /api/player-config`（跳过多收纳箱汇总扫描），外部双击视频启动后仅在切换回库视图时按需异步加载收纳箱列表。
+- **可选系统托盘常驻模式（Windows `NotifyIcon`）**：
+  - 设置开启「关闭窗口时最小化到系统托盘常驻」后，关闭主窗口将停止视频解码并驻留右下角粉色托盘图标，再次双击视频可在 `50ms` 内秒弹唤醒主界面，右键托盘菜单提供「打开主界面」与「彻底退出 VideoBox」。
+- **统一设置中心弹窗（左下角「⚙ 设置」）**：
+  - 集成播放纯净度开关与延迟设置、断点续播、进度条预览、托盘常驻、实时运行环境诊断、Windows 打开方式/Icaros 注册与默认应用快捷跳转、各缓存体积统计与一键清理。
+
+---
+
 ## [v4.3] 2026-12-26 01:36
 ### 稳定性修复
 - **修复双击视频偶尔打不开的竞态问题**：
