@@ -1,20 +1,25 @@
 import argparse
 import atexit
+import hashlib
+import hmac
 from io import BytesIO
 import json
 import mimetypes
 import os
+import re
+import secrets
 import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import uuid
 import webbrowser
 from pathlib import Path
 from typing import Optional
 
-from flask import Flask, Response, jsonify, render_template, request, send_file
+from flask import Flask, Response, jsonify, redirect, render_template, request, send_file
 
 from config import (
     BASE_DIR,
@@ -31,6 +36,15 @@ from config import (
     VIDEO_EXTENSIONS,
 )
 from mpv_host import mpv_registry
+from mobile_bridge import (
+    RemoteServerManager,
+    add_firewall_rule_elevated,
+    enable_adb_reverse,
+    get_adb_status,
+    get_firewall_status,
+    list_network_endpoints,
+    make_qr_png_bytes,
+)
 from storage import LibraryStore, sort_videos
 from window_host import (
     apply_frameless_chrome as _apply_frameless_chrome,
@@ -66,11 +80,12 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 @app.after_request
 def _disable_app_shell_cache(resp):
     path = request.path or ""
-    if path == "/" or path.startswith("/static/js/") or path.startswith("/static/css/"):
+    if path in ("/", "/m") or path.startswith("/static/js/") or path.startswith("/static/css/"):
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return resp
 
 store = LibraryStore()
+remote_bridge = RemoteServerManager()
 _main_window = None
 _app_shutting_down = False
 _main_window_closed = False
@@ -252,6 +267,129 @@ def _guess_video_mime(file_path: str) -> str:
         return "video/ogg"
     guessed, _ = mimetypes.guess_type(file_path)
     return guessed or "application/octet-stream"
+
+
+def _ensure_remote_security_prefs():
+    prefs = store.get_preferences()
+    patch = {}
+    pin = str(prefs.get("remote_pin") or "").strip()
+    secret = str(prefs.get("remote_secret") or "").strip()
+    port = int(prefs.get("remote_port") or 18766)
+    if not pin:
+        pin = f"{secrets.randbelow(10000):04d}"
+        patch["remote_pin"] = pin
+    if not secret:
+        secret = secrets.token_hex(16)
+        patch["remote_secret"] = secret
+    if patch:
+        prefs = store.update_preferences(patch)
+    qr_token = hmac.new(secret.encode("utf-8"), f"qr:{pin}".encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+    return {
+        "enabled": bool(prefs.get("remote_access_enabled", False)),
+        "port": max(1024, min(65535, port)),
+        "pin": pin,
+        "secret": secret,
+        "qr_token": qr_token,
+        "allow_interact": bool(prefs.get("remote_allow_interact", True)),
+    }
+
+
+def _sign_mobile_session(secret: str) -> str:
+    ts = str(int(time.time()))
+    sig = hmac.new(secret.encode("utf-8"), f"sess:{ts}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    return f"{ts}.{sig}"
+
+
+def _verify_mobile_session(cookie_val: str, secret: str) -> bool:
+    if not cookie_val or "." not in cookie_val or not secret:
+        return False
+    try:
+        ts_str, sig = cookie_val.split(".", 1)
+        ts = int(ts_str)
+        if abs(time.time() - ts) > 7 * 86400:
+            return False
+        expected = hmac.new(secret.encode("utf-8"), f"sess:{ts_str}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+        return hmac.compare_digest(sig, expected)
+    except Exception:
+        return False
+
+
+def _is_remote_request() -> bool:
+    rport = remote_bridge.current_port()
+    srv_port = 0
+    try:
+        srv_port = int(request.environ.get("SERVER_PORT") or 0)
+    except (ValueError, TypeError):
+        srv_port = 0
+    if rport and srv_port == rport:
+        return True
+    addr = (request.remote_addr or "").strip()
+    if addr and addr not in ("127.0.0.1", "::1"):
+        return True
+    return False
+
+
+_REMOTE_READ_PREFIXES = (
+    "/static/",
+    "/api/thumb/",
+    "/api/video/",
+    "/api/hls/",
+    "/api/boxes/",
+)
+_REMOTE_READ_EXACT = {
+    "/m",
+    "/manifest.webmanifest",
+    "/api/mobile/ping",
+    "/api/mobile/status",
+    "/api/mobile/auth",
+    "/api/mobile/logout",
+    "/api/state",
+    "/api/search",
+    "/api/favorites",
+    "/api/recent",
+    "/api/random-feed",
+}
+_REMOTE_INTERACT_RE = re.compile(
+    r"^/api/video/[^/]+/(?:favorite|like|comments|progress|rotation|stretch)$"
+)
+_REMOTE_READ_RE = re.compile(
+    r"^(?:/api/boxes/[^/]+/videos|/api/thumb/[^/]+|/api/video/[^/]+/(?:seek-thumb|stream-info|raw|comments)|/api/hls/[^/]+/(?:playlist\.m3u8|seg_\d+\.ts))$"
+)
+
+
+@app.before_request
+def _enforce_remote_security():
+    if not _is_remote_request():
+        return None
+    remote_bridge.note_client(request.remote_addr or "", request.headers.get("User-Agent", ""))
+    path = request.path or "/"
+    if path == "/":
+        qs = request.query_string.decode("utf-8", errors="ignore")
+        return redirect(f"/m?{qs}" if qs else "/m", code=302)
+
+    if path in ("/m", "/manifest.webmanifest", "/api/mobile/ping", "/api/mobile/auth", "/api/mobile/logout") or path.startswith("/static/"):
+        return None
+
+    cfg = _ensure_remote_security_prefs()
+    sess = request.cookies.get("vb_mobile_session", "")
+    tok = request.headers.get("X-VB-Token", "")
+    authed = _verify_mobile_session(sess, cfg["secret"]) or (
+        bool(tok) and hmac.compare_digest(tok, cfg["qr_token"])
+    )
+    if not authed:
+        return jsonify({"error": "请输入访问密码完成验证", "need_auth": True}), 401
+
+    if request.method == "GET":
+        if path in _REMOTE_READ_EXACT or _REMOTE_READ_RE.match(path):
+            return None
+        return jsonify({"error": "手机端无权访问该电脑接口"}), 403
+
+    if request.method in ("POST", "PATCH") and _REMOTE_INTERACT_RE.match(path):
+        if not cfg["allow_interact"]:
+            return jsonify({"error": "电脑端当前开启了仅浏览模式，暂不允许修改互动数据"}), 403
+        return None
+
+    return jsonify({"error": "手机端处于只读安全保护，禁止修改或删除电脑本地文件"}), 403
 
 
 @app.route("/")
@@ -634,6 +772,7 @@ def api_stream_info(video_id: str):
         "comment_count": int(social["comment_counts"].get(video_id, 0)),
         "raw_url": f"/api/video/{video_id}/raw",
         "hls_url": f"/api/hls/{video_id}/playlist.m3u8",
+        "ext": os.path.splitext(file_path)[1].lower(),
     })
 
 
@@ -1379,6 +1518,190 @@ def api_window_action():
     return jsonify(res), code
 
 
+@app.route("/manifest.webmanifest")
+def api_manifest():
+    return send_file(str(BASE_DIR / "static" / "manifest.webmanifest"), mimetype="application/manifest+json")
+
+
+@app.route("/m")
+def mobile_page():
+    cfg = _ensure_remote_security_prefs()
+    token_arg = (request.args.get("t") or "").strip()
+    if token_arg and hmac.compare_digest(token_arg, cfg["qr_token"]):
+        resp = redirect("/m", code=302)
+        resp.set_cookie(
+            "vb_mobile_session",
+            _sign_mobile_session(cfg["secret"]),
+            max_age=7 * 86400,
+            httponly=True,
+            samesite="Lax",
+            path="/",
+        )
+        return resp
+
+    if _is_remote_request():
+        authed = _verify_mobile_session(request.cookies.get("vb_mobile_session", ""), cfg["secret"])
+    else:
+        authed = True
+    return render_template("mobile.html", authenticated=authed, allow_interact=cfg["allow_interact"])
+
+
+@app.route("/api/mobile/ping")
+def api_mobile_ping():
+    return jsonify({"ok": True, "app": "VideoBoxMobile"})
+
+
+@app.route("/api/mobile/status")
+def api_mobile_status():
+    cfg = _ensure_remote_security_prefs()
+    is_rem = _is_remote_request()
+    authed = (
+        _verify_mobile_session(request.cookies.get("vb_mobile_session", ""), cfg["secret"])
+        if is_rem
+        else True
+    )
+    return jsonify({
+        "authenticated": authed,
+        "allow_interact": cfg["allow_interact"],
+        "client_mode": "remote" if is_rem else "local",
+    })
+
+
+@app.route("/api/mobile/auth", methods=["POST"])
+def api_mobile_auth():
+    cfg = _ensure_remote_security_prefs()
+    data = request.get_json(silent=True) or {}
+    pin = str(data.get("pin") or "").strip()
+    tok = str(data.get("token") or "").strip()
+    ok = (bool(pin) and hmac.compare_digest(pin, cfg["pin"])) or (
+        bool(tok) and hmac.compare_digest(tok, cfg["qr_token"])
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": "访问密码错误"}), 401
+    resp = jsonify({"ok": True, "allow_interact": cfg["allow_interact"]})
+    resp.set_cookie(
+        "vb_mobile_session",
+        _sign_mobile_session(cfg["secret"]),
+        max_age=7 * 86400,
+        httponly=True,
+        samesite="Lax",
+        path="/",
+    )
+    return resp
+
+
+@app.route("/api/mobile/logout", methods=["POST"])
+def api_mobile_logout():
+    resp = jsonify({"ok": True})
+    resp.delete_cookie("vb_mobile_session", path="/")
+    return resp
+
+
+def _build_bridge_status_payload():
+    cfg = _ensure_remote_security_prefs()
+    running = remote_bridge.is_running()
+    active_port = remote_bridge.current_port() or cfg["port"]
+    endpoints = list_network_endpoints(active_port, cfg["qr_token"])
+    adb_info = get_adb_status()
+    if adb_info.get("available"):
+        adb_base = f"http://127.0.0.1:{active_port}/m"
+        adb_info["url"] = adb_base
+        adb_info["qr_url"] = f"{adb_base}?t={cfg['qr_token']}"
+    fw = get_firewall_status(active_port)
+    return {
+        "enabled": cfg["enabled"],
+        "running": running,
+        "port": active_port,
+        "pin": cfg["pin"],
+        "token": cfg["qr_token"],
+        "allow_interact": cfg["allow_interact"],
+        "last_error": remote_bridge.last_error(),
+        "endpoints": endpoints,
+        "adb": adb_info,
+        "firewall": fw,
+        "active_clients": remote_bridge.active_clients(),
+        "local_preview_url": f"/m",
+    }
+
+
+@app.route("/api/mobile/bridge/status")
+def api_mobile_bridge_status():
+    return jsonify(_build_bridge_status_payload())
+
+
+@app.route("/api/mobile/bridge/toggle", methods=["POST"])
+def api_mobile_bridge_toggle():
+    data = request.get_json(silent=True) or {}
+    cfg = _ensure_remote_security_prefs()
+    patch = {}
+    if "enabled" in data:
+        patch["remote_access_enabled"] = bool(data["enabled"])
+    if "allow_interact" in data:
+        patch["remote_allow_interact"] = bool(data["allow_interact"])
+    if "port" in data:
+        try:
+            p = max(1024, min(65535, int(data["port"])))
+            patch["remote_port"] = p
+        except (ValueError, TypeError):
+            return jsonify({"error": "端口号无效（需 1024-65535）"}), 400
+    if "pin" in data:
+        new_pin = str(data["pin"] or "").strip()
+        if not re.match(r"^\d{4,6}$", new_pin):
+            return jsonify({"error": "访问密码需为 4-6 位数字"}), 400
+        patch["remote_pin"] = new_pin
+        patch["remote_secret"] = secrets.token_hex(16)
+    elif data.get("regenerate_pin"):
+        patch["remote_pin"] = f"{secrets.randbelow(10000):04d}"
+        patch["remote_secret"] = secrets.token_hex(16)
+    elif data.get("reset_sessions"):
+        patch["remote_secret"] = secrets.token_hex(16)
+
+    if patch:
+        store.update_preferences(patch)
+
+    cfg = _ensure_remote_security_prefs()
+    err = ""
+    if cfg["enabled"]:
+        ok, err = remote_bridge.start(app, cfg["port"])
+        if not ok:
+            store.update_preferences({"remote_access_enabled": False})
+            return jsonify({"ok": False, "error": err, **_build_bridge_status_payload()}), 500
+    else:
+        remote_bridge.stop()
+
+    return jsonify({"ok": True, **_build_bridge_status_payload()})
+
+
+@app.route("/api/mobile/bridge/qr.png")
+def api_mobile_bridge_qr():
+    target_url = (request.args.get("url") or "").strip()
+    if not target_url:
+        cfg = _ensure_remote_security_prefs()
+        port = remote_bridge.current_port() or cfg["port"]
+        eps = list_network_endpoints(port, cfg["qr_token"])
+        target_url = eps[0]["qr_url"] if eps else f"http://127.0.0.1:{port}/m?t={cfg['qr_token']}"
+    png = make_qr_png_bytes(target_url, box_size=8, border=3)
+    resp = send_file(BytesIO(png), mimetype="image/png", max_age=0)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/mobile/bridge/firewall", methods=["POST"])
+def api_mobile_bridge_firewall():
+    cfg = _ensure_remote_security_prefs()
+    port = remote_bridge.current_port() or cfg["port"]
+    res = add_firewall_rule_elevated(port)
+    return jsonify({**res, "firewall": get_firewall_status(port)})
+
+
+@app.route("/api/mobile/bridge/adb-reverse", methods=["POST"])
+def api_mobile_bridge_adb_reverse():
+    cfg = _ensure_remote_security_prefs()
+    port = remote_bridge.current_port() or cfg["port"]
+    res = enable_adb_reverse(port)
+    return jsonify({**res, "adb": get_adb_status()})
+
+
 def _find_free_port(preferred: int = 18765) -> int:
     if _is_port_free(preferred):
         return preferred
@@ -1582,6 +1905,13 @@ def main() -> None:
     threading.Thread(target=_media, daemon=True).start()
 
     try:
+        init_cfg = _ensure_remote_security_prefs()
+        if init_cfg["enabled"]:
+            remote_bridge.start(app, init_cfg["port"])
+    except Exception:
+        pass
+
+    try:
         import time as _t
         import webview
 
@@ -1764,6 +2094,7 @@ def main() -> None:
     finally:
         _app_shutting_down = True
         _main_window_closed = True
+        remote_bridge.stop()
         _release_startup_mutex(startup_mutex)
         _cleanup_running_port(port)
         try:

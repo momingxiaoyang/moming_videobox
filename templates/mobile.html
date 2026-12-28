@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="VideoBox" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/videobox.png" type="image/png" />
+  <link rel="apple-touch-icon" href="/static/videobox.png" />
+  <title>VideoBox · 手机伴侣</title>
+  <link rel="stylesheet" href="/static/css/mobile.css?v=5.0" />
+  <script>
+    window.__VB_MOBILE_AUTH__ = {{ authenticated|tojson }};
+    window.__VB_MOBILE_INTERACT__ = {{ allow_interact|tojson }};
+  </script>
+  <script defer src="/static/vendor/hls.min.js"></script>
+  <script defer src="/static/js/mobile.js?v=5.0"></script>
+</head>
+<body>
+  <!-- Auth Lock Screen -->
+  <div id="m-auth-screen" class="m-auth-screen {{ 'hidden' if authenticated else '' }}">
+    <div class="m-auth-card">
+      <img class="m-auth-logo" src="/static/videobox.png" alt="VideoBox" />
+      <h1 class="m-auth-title">VideoBox 手机伴侣</h1>
+      <p class="m-auth-sub">请输入电脑端「手机连接中心」显示的访问密码</p>
+      <div id="m-pin-dots" class="m-pin-dots">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <input id="m-pin-input" class="m-pin-hidden-input" type="tel" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="输入 4-6 位数字密码" />
+      <div id="m-auth-error" class="m-auth-error hidden"></div>
+      <div class="m-keypad">
+        <button class="m-key" data-k="1">1</button>
+        <button class="m-key" data-k="2">2</button>
+        <button class="m-key" data-k="3">3</button>
+        <button class="m-key" data-k="4">4</button>
+        <button class="m-key" data-k="5">5</button>
+        <button class="m-key" data-k="6">6</button>
+        <button class="m-key" data-k="7">7</button>
+        <button class="m-key" data-k="8">8</button>
+        <button class="m-key" data-k="9">9</button>
+        <button class="m-key m-key-fn" data-k="clear">清空</button>
+        <button class="m-key" data-k="0">0</button>
+        <button class="m-key m-key-fn" data-k="back">⌫</button>
+      </div>
+      <button id="m-pin-submit" class="m-btn-primary">解锁连接电脑</button>
+    </div>
+  </div>
+
+  <!-- Main Mobile Shell -->
+  <div id="m-app" class="m-app {{ '' if authenticated else 'hidden' }}">
+    <!-- Top Header -->
+    <header class="m-header">
+      <div id="m-header-home" class="m-header-row">
+        <div class="m-brand">
+          <img class="m-brand-icon" src="/static/videobox.png" alt="VideoBox" />
+          <div>
+            <div class="m-brand-name">VideoBox 手机伴侣</div>
+            <div id="m-conn-sub" class="m-brand-sub">已连接电脑 · 同网/USB 实时直连</div>
+          </div>
+        </div>
+        <button id="m-btn-refresh" class="m-icon-btn" title="刷新">↻</button>
+      </div>
+
+      <div id="m-header-detail" class="m-header-row hidden">
+        <button id="m-btn-back-boxes" class="m-back-btn">← 返回</button>
+        <div id="m-detail-title" class="m-detail-title">收纳箱</div>
+        <button id="m-btn-cover-toggle" class="m-pill-btn">🖼 封面</button>
+      </div>
+
+      <!-- Search Row (shown on boxes / search) -->
+      <div id="m-search-wrap" class="m-search-wrap">
+        <span class="m-search-icon">🔍</span>
+        <input id="m-search-input" type="search" placeholder="全局搜索电脑中的所有视频..." />
+        <button id="m-search-clear" class="m-search-clear hidden">✕</button>
+      </div>
+    </header>
+
+    <!-- Scrollable Pages -->
+    <main class="m-main">
+      <!-- Page: Boxes Overview -->
+      <section id="m-page-boxes" class="m-page">
+        <div id="m-box-grid" class="m-box-grid"></div>
+        <div id="m-boxes-empty" class="m-empty hidden">电脑端暂无收纳箱</div>
+      </section>
+
+      <!-- Page: Box Detail / Search Results / Library Grid -->
+      <section id="m-page-videos" class="m-page hidden">
+        <div id="m-video-toolbar" class="m-video-toolbar">
+          <div id="m-video-stats" class="m-video-stats">0 个视频</div>
+          <div class="m-video-controls">
+            <select id="m-sort-select" class="m-select">
+              <option value="name:asc">名称排序</option>
+              <option value="mtime:desc">最新修改</option>
+              <option value="size:desc">体积从大到小</option>
+              <option value="duration:desc">时长从长到短</option>
+              <option value="likes:desc">点赞最多</option>
+            </select>
+            <button id="m-btn-play-all" class="m-pill-btn m-pill-accent">▶ 连续刷</button>
+          </div>
+        </div>
+        <div id="m-lib-tabs" class="m-seg-tabs hidden">
+          <button id="m-seg-fav" class="m-seg-btn active">⭐ 我的收藏</button>
+          <button id="m-seg-recent" class="m-seg-btn">🕒 最近播放</button>
+        </div>
+        <div id="m-video-grid" class="m-video-grid"></div>
+        <div id="m-videos-empty" class="m-empty hidden">暂无视频</div>
+      </section>
+
+      <!-- Page: Settings & PWA Install -->
+      <section id="m-page-settings" class="m-page hidden">
+        <div class="m-card">
+          <div class="m-card-title">🎬 手机播放设置</div>
+          <div class="m-setting-row">
+            <div>
+              <div class="m-setting-label">视频流传输模式</div>
+              <div class="m-setting-desc">iOS 对 MKV/WebM 自动切换电脑实时转码，确保能播</div>
+            </div>
+            <select id="m-set-stream" class="m-select">
+              <option value="auto">智能兼容（推荐）</option>
+              <option value="hls">强制转码 (HLS)</option>
+              <option value="raw">强制原画直出</option>
+            </select>
+          </div>
+          <div class="m-setting-row">
+            <div>
+              <div class="m-setting-label">默认播放行为</div>
+              <div class="m-setting-desc">单个视频播放结束后的动作</div>
+            </div>
+            <select id="m-set-playmode" class="m-select">
+              <option value="loop">单曲循环</option>
+              <option value="sequence">自动连播下一条</option>
+            </select>
+          </div>
+          <label class="m-setting-row">
+            <div>
+              <div class="m-setting-label">优先显示视频封面图</div>
+              <div class="m-setting-desc">列表卡片优先加载同目录海报/封面</div>
+            </div>
+            <input id="m-set-cover" type="checkbox" class="m-switch" />
+          </label>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-title">📲 安装到手机桌面（像原生 App 一样打开）</div>
+          <p id="m-install-hint" class="m-install-hint"></p>
+          <button id="m-btn-pwa-install" class="m-btn-primary hidden">立即安装到手机桌面</button>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-title">🔐 连接与安全</div>
+          <div id="m-sec-desc" class="m-setting-desc" style="margin-bottom:12px;">电脑本地文件受只读保护，手机端不会修改或删除电脑磁盘视频。</div>
+          <button id="m-btn-logout" class="m-btn-danger">🔒 退出当前连接验证</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tabbar -->
+    <nav class="m-tabbar">
+      <button class="m-tab active" data-tab="boxes">
+        <span class="m-tab-ico">📁</span>
+        <span class="m-tab-txt">收纳箱</span>
+      </button>
+      <button class="m-tab" data-tab="random">
+        <span class="m-tab-ico">🎲</span>
+        <span class="m-tab-txt">随机刷</span>
+      </button>
+      <button class="m-tab" data-tab="library">
+        <span class="m-tab-ico">⭐</span>
+        <span class="m-tab-txt">收藏/最近</span>
+      </button>
+      <button class="m-tab" data-tab="settings">
+        <span class="m-tab-ico">⚙</span>
+        <span class="m-tab-txt">设置/安装</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Fullscreen Mobile Touch Player -->
+  <div id="m-player-overlay" class="m-player-overlay hidden">
+    <div id="m-stage" class="m-stage">
+      <video id="m-video" playsinline webkit-playsinline autoplay preload="auto"></video>
+      <div id="m-play-indicator" class="m-play-indicator hidden">▶</div>
+      <div id="m-loading-pill" class="m-loading-pill hidden">加载/转码中...</div>
+      <div id="m-heart-burst" class="m-heart-burst hidden">❤️</div>
+
+      <!-- Top HUD -->
+      <div class="m-p-top">
+        <button id="m-p-close" class="m-p-topbtn">← 返回</button>
+        <div class="m-p-title-wrap">
+          <div id="m-p-title" class="m-p-title">视频标题</div>
+          <div id="m-p-sub" class="m-p-sub">1 / 1</div>
+        </div>
+        <button id="m-p-mode-badge" class="m-p-mode-badge" title="点击切换原画/转码">原画</button>
+      </div>
+
+      <!-- Right Action Rail -->
+      <div class="m-p-rail">
+        <button id="m-p-fav" class="m-rail-btn">
+          <span class="m-rail-ico">☆</span>
+          <span class="m-rail-txt">收藏</span>
+        </button>
+        <button id="m-p-like" class="m-rail-btn">
+          <span class="m-rail-ico">👍</span>
+          <span id="m-p-like-cnt" class="m-rail-txt">0</span>
+        </button>
+        <button id="m-p-comment" class="m-rail-btn">
+          <span class="m-rail-ico">💬</span>
+          <span id="m-p-cmt-cnt" class="m-rail-txt">0</span>
+        </button>
+        <button id="m-p-rotate" class="m-rail-btn">
+          <span class="m-rail-ico">🔄</span>
+          <span class="m-rail-txt">旋转</span>
+        </button>
+        <button id="m-p-fit" class="m-rail-btn">
+          <span class="m-rail-ico">📐</span>
+          <span id="m-p-fit-txt" class="m-rail-txt">适应</span>
+        </button>
+        <button id="m-p-speed" class="m-rail-btn">
+          <span class="m-rail-ico">⚡</span>
+          <span id="m-p-speed-txt" class="m-rail-txt">1x</span>
+        </button>
+      </div>
+
+      <!-- Bottom Scrubber & Prev/Next -->
+      <div class="m-p-bottom">
+        <div class="m-p-seek-row">
+          <span id="m-p-cur" class="m-p-time">00:00</span>
+          <input id="m-p-seek" class="m-p-seek" type="range" min="0" max="1000" value="0" />
+          <span id="m-p-dur" class="m-p-time">00:00</span>
+        </div>
+        <div class="m-p-nav-hint">
+          <button id="m-p-prev" class="m-p-navbtn">↑ 上一条</button>
+          <span class="m-p-swipe-tip">上下滑动切换视频 · 双击点赞</span>
+          <button id="m-p-next" class="m-p-navbtn">↓ 下一条</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Comments Bottom Sheet -->
+    <div id="m-cmt-sheet" class="m-sheet hidden">
+      <div class="m-sheet-head">
+        <span>评论 (<span id="m-cmt-total">0</span>)</span>
+        <button id="m-cmt-close" class="m-icon-btn">✕</button>
+      </div>
+      <div id="m-cmt-list" class="m-cmt-list"></div>
+      <div class="m-cmt-input-row">
+        <input id="m-cmt-input" type="text" placeholder="写下你的评论..." />
+        <button id="m-cmt-send" class="m-btn-send">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="m-toast" class="m-toast hidden"></div>
+</body>
+</html>

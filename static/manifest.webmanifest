@@ -1,0 +1,19 @@
+{
+  "name": "VideoBox · 手机伴侣",
+  "short_name": "VideoBox",
+  "description": "连接电脑 VideoBox 视频收纳箱，Wi-Fi / USB 局域网刷视频",
+  "start_url": "/m",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0d14",
+  "theme_color": "#0b0d14",
+  "icons": [
+    {
+      "src": "/static/videobox.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

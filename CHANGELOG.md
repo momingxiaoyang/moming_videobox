@@ -4,6 +4,20 @@
 
 ---
 
+## [v5.0] 2026-12-28 09:15
+### 新增手机伴侣端（iOS / 安卓 · Wi-Fi 局域网与 USB 有线直连 + PWA）
+- **新增电脑端「📱 手机访问 (Wi-Fi / USB)」连接中心**（[mobile_bridge.py](file:///G:/secert/VideoBox/mobile_bridge.py)、[app.py](file:///G:/secert/VideoBox/app.py)、[index.html](file:///G:/secert/VideoBox/templates/index.html)）：
+  - **独立可热启停远程服务**：在不影响电脑端本地安全隔离的前提下，支持在客户端内实时开启/关闭 `0.0.0.0:<port>`（默认 `18766`）手机伴侣访问服务，无需重启软件。
+  - **多通道智能识别与扫码直连**：自动识别电脑当前 `🔌 USB 有线直连`（Apple Mobile Device Ethernet / Android RNDIS 共享网卡）、`📶 Wi-Fi 局域网` 与 `🖧 有线局域网`，内置纯 Python + Pillow 二维码生成器，手机扫码即可免输 IP 与密码自动验证登录；同步支持可选 **ADB USB 反向映射** 与 **Windows 防火墙一键放行**。
+  - **多层安全隔离保护**：手机访问强制通过 4-6 位访问密码或签名会话 Cookie (`HttpOnly`) 验证，且强制只读保护电脑本地视频（彻底屏蔽磁盘删改、重命名及桌面窗口/系统级控制接口）。
+- **全新移动端触屏界面与 PWA 支持**（[mobile.html](file:///G:/secert/VideoBox/templates/mobile.html)、[mobile.css](file:///G:/secert/VideoBox/static/css/mobile.css)、[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)、[manifest.webmanifest](file:///G:/secert/VideoBox/static/manifest.webmanifest)）：
+  - 专为 iPhone Safari / Android Chrome 适配安全区（刘海屏/灵动岛与底部手势条），支持「添加到主屏幕 (PWA)」像原生 App 一样独立全屏启动。
+  - 提供「收纳箱 / 随机刷 / 收藏·最近 / 设置·安装」四大移动端分页、全局搜索、封面模式，以及**上下滑动切视频、双击点赞、评论抽屉、旋转与铺满自适应**的竖屏刷片播放器。
+- **内置 PyAV HLS 实时转码兜底**（[media.py](file:///G:/secert/VideoBox/media.py)）：
+  - 新增内存级 `_render_hls_segment_pyav()`，即使在未随包携带独立 `ffmpeg.exe` 的绿色便携版下，手机端观看 MKV / WebM / AVI 等 iOS/浏览器非原生格式时也可自动切到实时 `H.264 + AAC` MPEG-TS HLS 流无缝播放。
+
+---
+
 ## [v4.9.2] 2026-12-26 23:05
 ### 修复单击窗口边缘/标题栏后窗口粘连跟随鼠标移动问题
 - **按住移动门槛识别（避免单击误触发 Win32 拖拽/缩放）**（[vb_window.js](file:///G:/secert/VideoBox/static/js/vb_window.js)、[mini_player.html](file:///G:/secert/VideoBox/templates/mini_player.html)）：

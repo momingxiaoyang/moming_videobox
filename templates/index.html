@@ -107,14 +107,14 @@
       100% { transform: translateX(220%); }
     }
   </style>
-  <link rel="stylesheet" href="/static/css/app.css?v=4.9.1" />
+  <link rel="stylesheet" href="/static/css/app.css?v=5.0" />
   <script>
     window.__VB_BOOT_OPEN__ = {{ boot_open|tojson }};
     window.__VB_DESKTOP_FRAMELESS__ = {{ desktop_frameless|tojson }};
   </script>
   <script defer src="/static/vendor/hls.min.js"></script>
-  <script defer src="/static/js/vb_window.js?v=4.9.2"></script>
-  <script defer src="/static/js/app.js?v=4.9.1"></script>
+  <script defer src="/static/js/vb_window.js?v=5.0"></script>
+  <script defer src="/static/js/app.js?v=5.0"></script>
 </head>
 <body class="{{ 'native-mpv-playing' if (external_open and native_mpv) else '' }}">
   <!-- Custom Dark Frameless Window Chrome & Resize Borders (Desktop) -->
@@ -235,6 +235,10 @@
           </label>
           <button id="btn-open-settings" class="icon-mini-btn settings-gear-btn" title="设置中心（自动隐藏/断点续播/托盘/系统关联）">⚙ 设置</button>
         </div>
+        <button id="btn-open-mobile-hub" class="btn btn-mobile-hub btn-block" title="手机（iOS / 安卓）通过 Wi-Fi 或 USB 扫码观看电脑 VideoBox">
+          <span id="mobile-hub-dot" class="mobile-dot"></span>
+          <span>📱 手机访问 (Wi-Fi / USB)</span>
+        </button>
         <button id="btn-add-box" class="btn btn-primary btn-block">
           <span>＋</span> 添加收纳箱
         </button>
@@ -1048,6 +1052,93 @@
         </div>
         <div class="modal-footer">
           <button class="btn btn-primary" data-close="modal-settings">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile Companion Hub Modal -->
+    <div id="modal-mobile-hub" class="modal-backdrop hidden">
+      <div class="modal-dialog modal-dialog-wide">
+        <div class="modal-header">
+          <h3>📱 手机连接中心（iOS / 安卓 · Wi-Fi / USB）</h3>
+          <button class="modal-close" data-close="modal-mobile-hub">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="mob-top-banner">
+            <div>
+              <div class="settings-label">开启手机端远程观影服务 <span id="mob-status-badge" class="mob-status-badge">未开启</span></div>
+              <div class="settings-desc">开启后同一 Wi-Fi 或 USB 数据线连接的 iPhone / 安卓手机可直接扫码刷片（本地文件受只读保护，禁止删除）</div>
+            </div>
+            <input id="mob-enable-toggle" type="checkbox" class="settings-chk" />
+          </div>
+
+          <div class="mob-hub-grid">
+            <div class="mob-qr-panel">
+              <div class="mob-qr-wrap">
+                <img id="mob-qr-img" src="" alt="扫码连接" />
+                <div id="mob-qr-off" class="mob-qr-off">打开右上开关后<br/>生成扫码连接二维码</div>
+              </div>
+              <div class="mob-url-box">
+                <input id="mob-cur-url" type="text" readonly placeholder="未启动服务" />
+                <button id="mob-copy-url" class="btn btn-secondary">复制</button>
+              </div>
+              <div class="mob-qr-actions">
+                <button id="mob-refresh-net" class="btn btn-secondary">↻ 刷新网卡/IP</button>
+                <button id="mob-preview-local" class="btn btn-secondary">👀 本机预览手机版</button>
+              </div>
+            </div>
+
+            <div class="mob-ctrl-panel">
+              <div class="mob-ctrl-group">
+                <div class="mob-ctrl-title">1. 选择连接通道（点选切换上方二维码）</div>
+                <div id="mob-channel-list" class="mob-channel-list"></div>
+              </div>
+
+              <div class="mob-ctrl-group">
+                <div class="mob-ctrl-title">2. 访问密码与端口设置</div>
+                <div class="mob-form-row">
+                  <label>访问密码</label>
+                  <input id="mob-pin-input" type="text" maxlength="6" placeholder="4-6位数字" />
+                  <button id="mob-save-pin" class="btn btn-secondary">保存</button>
+                  <button id="mob-rand-pin" class="btn btn-secondary">随机</button>
+                </div>
+                <div class="mob-form-row">
+                  <label>服务端口</label>
+                  <input id="mob-port-input" type="number" min="1024" max="65535" value="18766" />
+                  <button id="mob-save-port" class="btn btn-secondary">应用端口</button>
+                </div>
+                <label class="mob-check-row">
+                  <input id="mob-interact-toggle" type="checkbox" class="settings-chk" />
+                  <span>允许手机端收藏、点赞、发评论与记忆旋转方向（磁盘重命名/删除始终禁止）</span>
+                </label>
+              </div>
+
+              <div class="mob-ctrl-group">
+                <div class="mob-ctrl-title">3. 系统通道与已连设备</div>
+                <div class="mob-sys-row">
+                  <span id="mob-fw-status">Windows 防火墙：检测中...</span>
+                  <button id="mob-fw-btn" class="btn btn-secondary">🛡 一键放行端口</button>
+                </div>
+                <div class="mob-sys-row">
+                  <span id="mob-adb-status">安卓 ADB USB：检测中...</span>
+                  <button id="mob-adb-btn" class="btn btn-secondary">🔌 ADB USB映射</button>
+                </div>
+                <div id="mob-clients-box" class="mob-clients-box">近期连接设备：暂无</div>
+              </div>
+            </div>
+          </div>
+
+          <details class="mob-tip-box">
+            <summary>💡 苹果 / 安卓手机 USB 数据线直连（不走 Wi-Fi）操作指南</summary>
+            <div class="mob-tip-content">
+              <p><b>• iPhone / iPad USB 直连：</b>用数据线连电脑后，在 iPhone 打开「设置 → 个人热点 → <b>仅 USB</b>」（Windows 需装 Apple 设备/iTunes 驱动）。点击上方「↻ 刷新网卡/IP」，列表会出现 <code>🔌 USB 有线直连</code>，用相机扫码即可高速看片。</p>
+              <p><b>• 安卓手机 USB 直连：</b>方式① 插线后在手机设置开启「<b>USB 网络共享</b>」（推荐，免开开发者模式），点刷新选中 <code>🔌 USB 有线直连</code> 扫码；方式② 开启「USB 调试」后点击上方「🔌 ADB USB映射」，手机浏览器打开 <code>http://127.0.0.1:端口/m</code> 即可。</p>
+              <p><b>• 添加到手机桌面（PWA）：</b>iPhone 用 Safari 扫码后点底部分享 →「添加到主屏幕」；安卓 Chrome 点菜单 →「安装应用」，之后就能像原生 App 一样直接打开。</p>
+            </div>
+          </details>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary" data-close="modal-mobile-hub">关闭</button>
         </div>
       </div>
     </div>

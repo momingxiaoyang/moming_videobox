@@ -558,6 +558,137 @@ def _prune_hls_cache_if_needed() -> None:
         pass
 
 
+def _render_hls_segment_pyav(
+    file_path: str,
+    tmp_path: Path,
+    start: float,
+    seg_len: float,
+    has_audio: bool = True,
+) -> None:
+    """In-process PyAV MPEG-TS HLS segment transcoder fallback when ffmpeg.exe is absent."""
+    from fractions import Fraction
+
+    end = start + seg_len
+    with av.open(file_path) as in_ctx:
+        if not in_ctx.streams.video:
+            raise RuntimeError("No video stream found")
+        v_in = in_ctx.streams.video[0]
+        a_in = in_ctx.streams.audio[0] if (has_audio and in_ctx.streams.audio) else None
+
+        in_w = int(v_in.codec_context.width or 1280)
+        in_h = int(v_in.codec_context.height or 720)
+        scale = min(1.0, 1280.0 / float(max(in_w, in_h, 1)))
+        out_w = max(2, int(in_w * scale) // 2 * 2)
+        out_h = max(2, int(in_h * scale) // 2 * 2)
+
+        avg_rate = v_in.average_rate or v_in.base_rate or Fraction(30, 1)
+        try:
+            fps_val = float(avg_rate)
+            if fps_val < 10.0 or fps_val > 60.0:
+                fps_frac = Fraction(30, 1)
+            else:
+                fps_frac = Fraction(avg_rate).limit_denominator(1001)
+        except Exception:
+            fps_frac = Fraction(30, 1)
+
+        if start > 0.05:
+            try:
+                in_ctx.seek(int(start * av.time_base), any_frame=False, backward=True)
+            except Exception:
+                pass
+
+        with av.open(str(tmp_path), mode="w", format="mpegts") as out_ctx:
+            v_out = out_ctx.add_stream("libx264", rate=fps_frac)
+            v_out.width = out_w
+            v_out.height = out_h
+            v_out.pix_fmt = "yuv420p"
+            v_out.time_base = Fraction(1, 90000)
+            v_out.options = {
+                "preset": "ultrafast",
+                "tune": "zerolatency",
+                "crf": "23",
+                "g": "30",
+            }
+
+            a_out = None
+            resampler = None
+            if a_in is not None:
+                try:
+                    a_out = out_ctx.add_stream("aac", rate=44100)
+                    a_out.layout = "stereo"
+                    a_out.time_base = Fraction(1, 44100)
+                    a_out.bit_rate = 128000
+                    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=44100)
+                except Exception:
+                    a_out = None
+                    resampler = None
+
+            demux_streams = [v_in] + ([a_in] if a_in is not None and a_out is not None else [])
+            last_v_pts = -1
+            next_a_pts = int(round(start * 44100))
+            v_count = 0
+            v_done = False
+            a_done = a_out is None
+
+            for packet in in_ctx.demux(demux_streams):
+                if packet.dts is None and packet.pts is None and packet.size == 0:
+                    continue
+                is_video = packet.stream == v_in
+                if is_video and v_done:
+                    if a_done:
+                        break
+                    continue
+                if not is_video and a_done:
+                    if v_done:
+                        break
+                    continue
+
+                for frame in packet.decode():
+                    if frame.pts is not None and packet.stream.time_base is not None:
+                        pts_sec = float(frame.pts * packet.stream.time_base)
+                    else:
+                        pts_sec = start + (v_count / float(fps_frac) if is_video else 0.0)
+
+                    if pts_sec < start - 0.03:
+                        continue
+                    if pts_sec >= end:
+                        if is_video:
+                            v_done = True
+                        else:
+                            a_done = True
+                        break
+
+                    if is_video:
+                        vf_frame = frame.reformat(width=out_w, height=out_h, format="yuv420p")
+                        pts_90k = max(last_v_pts + 1, int(round(pts_sec * 90000)))
+                        last_v_pts = pts_90k
+                        vf_frame.pts = pts_90k
+                        vf_frame.time_base = Fraction(1, 90000)
+                        if v_count == 0:
+                            vf_frame.pict_type = av.video.frame.PictureType.I
+                        else:
+                            vf_frame.pict_type = av.video.frame.PictureType.NONE
+                        v_count += 1
+                        for out_pkt in v_out.encode(vf_frame):
+                            out_ctx.mux(out_pkt)
+                    elif a_out is not None and resampler is not None:
+                        for af in resampler.resample(frame):
+                            af.pts = next_a_pts
+                            af.time_base = Fraction(1, 44100)
+                            next_a_pts += af.samples
+                            for out_pkt in a_out.encode(af):
+                                out_ctx.mux(out_pkt)
+
+                if v_done and a_done:
+                    break
+
+            for out_pkt in v_out.encode(None):
+                out_ctx.mux(out_pkt)
+            if a_out is not None:
+                for out_pkt in a_out.encode(None):
+                    out_ctx.mux(out_pkt)
+
+
 def get_or_render_hls_segment(
     video_id: str,
     file_path: str,
@@ -588,43 +719,43 @@ def get_or_render_hls_segment(
         seg_len = min(HLS_SEGMENT_DURATION, max(0.3, safe_dur - start))
 
         tmp_path = seg_dir / f"seg_{seg_idx:05d}.{os.getpid()}.{threading.get_ident()}.tmp.ts"
-        vf = "scale=w='trunc(iw*min(1,1920/max(iw,ih))/2)*2':h='trunc(ih*min(1,1920/max(iw,ih))/2)*2'"
-
-        if not FFMPEG_EXE:
-            raise RuntimeError("当前精简运行时未包含独立 ffmpeg.exe（桌面模式使用 libmpv 原生播放，无需转码）")
-        cmd = [
-            FFMPEG_EXE,
-            "-y",
-            "-hide_banner",
-            "-loglevel", "error",
-            "-ss", f"{start:.3f}",
-            "-i", file_path,
-            "-t", f"{seg_len:.3f}",
-            "-map", "0:v:0",
-            "-map", "0:a:0?",
-            "-vf", vf,
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-tune", "zerolatency",
-            "-crf", "22",
-            "-pix_fmt", "yuv420p",
-            "-g", "30",
-            "-keyint_min", "30",
-        ]
-        if has_audio:
-            cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "44100"]
-        else:
-            cmd += ["-an"]
-
-        cmd += [
-            "-output_ts_offset", f"{start:.3f}",
-            "-muxdelay", "0",
-            "-f", "mpegts",
-            str(tmp_path),
-        ]
-
         try:
-            _run_tracked_ffmpeg(cmd, file_path=file_path, video_id=video_id, timeout=30)
+            if FFMPEG_EXE:
+                vf = "scale=w='trunc(iw*min(1,1920/max(iw,ih))/2)*2':h='trunc(ih*min(1,1920/max(iw,ih))/2)*2'"
+                cmd = [
+                    FFMPEG_EXE,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel", "error",
+                    "-ss", f"{start:.3f}",
+                    "-i", file_path,
+                    "-t", f"{seg_len:.3f}",
+                    "-map", "0:v:0",
+                    "-map", "0:a:0?",
+                    "-vf", vf,
+                    "-c:v", "libx264",
+                    "-preset", "ultrafast",
+                    "-tune", "zerolatency",
+                    "-crf", "22",
+                    "-pix_fmt", "yuv420p",
+                    "-g", "30",
+                    "-keyint_min", "30",
+                ]
+                if has_audio:
+                    cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "44100"]
+                else:
+                    cmd += ["-an"]
+
+                cmd += [
+                    "-output_ts_offset", f"{start:.3f}",
+                    "-muxdelay", "0",
+                    "-f", "mpegts",
+                    str(tmp_path),
+                ]
+                _run_tracked_ffmpeg(cmd, file_path=file_path, video_id=video_id, timeout=30)
+            else:
+                _render_hls_segment_pyav(file_path, tmp_path, start, seg_len, has_audio=has_audio)
+
             if tmp_path.exists() and tmp_path.stat().st_size > 0:
                 os.replace(tmp_path, seg_path)
             else:

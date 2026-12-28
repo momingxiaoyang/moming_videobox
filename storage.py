@@ -145,6 +145,11 @@ DEFAULT_PREFS = {
     "denoise_mode": "off",    # off | mild | ai
     "sub_scale": 1.0,         # 0.5 ~ 2.0
     "sub_pos": 100,           # 60 ~ 100 (%)
+    "remote_access_enabled": False,
+    "remote_port": 18766,
+    "remote_pin": "",
+    "remote_secret": "",
+    "remote_allow_interact": True,
 }
 
 

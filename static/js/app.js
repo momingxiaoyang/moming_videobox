@@ -4973,6 +4973,244 @@
   window.__vbCheckPendingOpen = () => checkPendingOpenFile();
 
   // Boot: if opened directly with a video file, start player with lightweight /api/player-config (skipping 71-box scan)
+  // ---- Mobile Companion Hub (Wi-Fi / USB LAN) ----
+  let _mobChannels = [];
+  let _mobSelectedUrl = "";
+  let _mobPollTimer = 0;
+
+  function _escapeMobHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+
+  function renderMobileHub(data) {
+    if (!data) return;
+    const running = Boolean(data.running);
+    const dot = $("mobile-hub-dot");
+    if (dot) dot.classList.toggle("active", running);
+
+    const badge = $("mob-status-badge");
+    if (badge) {
+      badge.textContent = running ? `运行中 (:${data.port})` : (data.last_error ? "启动失败" : "未开启");
+      badge.classList.toggle("running", running);
+    }
+    const tog = $("mob-enable-toggle");
+    if (tog) tog.checked = Boolean(data.enabled);
+    const pinEl = $("mob-pin-input");
+    if (pinEl && document.activeElement !== pinEl) pinEl.value = data.pin || "";
+    const portEl = $("mob-port-input");
+    if (portEl && document.activeElement !== portEl) portEl.value = data.port || 18766;
+    const intEl = $("mob-interact-toggle");
+    if (intEl) intEl.checked = Boolean(data.allow_interact);
+
+    // Channels: USB / Wi-Fi / LAN / optional ADB
+    const chList = [];
+    (data.endpoints || []).forEach((ep) => chList.push(ep));
+    if (data.adb && data.adb.available) {
+      const devCnt = (data.adb.devices || []).length;
+      chList.push({
+        kind: "adb",
+        label: devCnt ? `🤖 ADB USB隧道 (${devCnt}台安卓)` : "🤖 ADB USB隧道 (需开启USB调试)",
+        adapter: devCnt ? data.adb.devices.join(", ") : "未检测到USB调试设备",
+        url: data.adb.url || `http://127.0.0.1:${data.port}/m`,
+        qr_url: data.adb.qr_url || `http://127.0.0.1:${data.port}/m?t=${data.token || ""}`,
+      });
+    }
+    _mobChannels = chList;
+
+    if (!chList.some((c) => c.qr_url === _mobSelectedUrl)) {
+      _mobSelectedUrl = chList.length ? chList[0].qr_url : "";
+    }
+
+    const chBox = $("mob-channel-list");
+    if (chBox) {
+      if (!chList.length) {
+        chBox.innerHTML = `<div style="color:var(--text-muted);font-size:12px;">暂未检测到局域网或 USB 网卡，请先连接同一 Wi-Fi 或开启手机 USB 共享</div>`;
+      } else {
+        chBox.innerHTML = "";
+        chList.forEach((ch) => {
+          const btn = document.createElement("button");
+          btn.className = `mob-channel-pill${ch.qr_url === _mobSelectedUrl ? " active" : ""}`;
+          btn.innerHTML = `<span>${_escapeMobHtml(ch.label)} <small style="opacity:0.7">(${_escapeMobHtml(ch.adapter)})</small></span><code>${_escapeMobHtml(ch.url)}</code>`;
+          btn.onclick = () => {
+            _mobSelectedUrl = ch.qr_url;
+            renderMobileHub(data);
+          };
+          chBox.appendChild(btn);
+        });
+      }
+    }
+
+    const qrOff = $("mob-qr-off");
+    const qrImg = $("mob-qr-img");
+    const urlInput = $("mob-cur-url");
+    if (running && _mobSelectedUrl) {
+      if (qrOff) qrOff.classList.add("hidden");
+      if (qrImg) qrImg.src = `/api/mobile/bridge/qr.png?url=${encodeURIComponent(_mobSelectedUrl)}&_=${Date.now()}`;
+      if (urlInput) urlInput.value = _mobSelectedUrl;
+    } else {
+      if (qrOff) {
+        qrOff.innerHTML = data.last_error
+          ? _escapeMobHtml(data.last_error)
+          : "打开右上开关后<br/>生成扫码连接二维码";
+        qrOff.classList.remove("hidden");
+      }
+      if (qrImg) qrImg.removeAttribute("src");
+      if (urlInput) urlInput.value = "";
+    }
+
+    const fwEl = $("mob-fw-status");
+    if (fwEl && data.firewall) {
+      fwEl.textContent = !data.firewall.supported
+        ? "系统防火墙：macOS 按系统弹窗允许即可"
+        : (data.firewall.rule_exists ? "✅ Windows 防火墙已放行该端口" : "⚠️ 防火墙尚未添加放行规则（手机若连不上请点右侧）");
+    }
+    const adbEl = $("mob-adb-status");
+    if (adbEl && data.adb) {
+      if (!data.adb.available) adbEl.textContent = "安卓 ADB：未安装（可直接用「USB 网络共享」免ADB直连）";
+      else adbEl.textContent = (data.adb.devices || []).length
+        ? `✅ 已检测到 ${(data.adb.devices || []).length} 台 USB 调试安卓设备`
+        : "安卓 ADB：已就绪，未检测到打开 USB 调试的手机";
+    }
+    const clBox = $("mob-clients-box");
+    if (clBox) {
+      const cls = data.active_clients || [];
+      clBox.textContent = cls.length
+        ? `近期连接设备：${cls.map((c) => `${c.device}(${c.ip})`).join("、")}`
+        : "近期连接设备：暂无";
+    }
+  }
+
+  async function refreshMobileHubStatus() {
+    try {
+      const data = await api("/api/mobile/bridge/status");
+      renderMobileHub(data);
+    } catch (_) {}
+  }
+
+  async function openMobileHubModal() {
+    openModal("modal-mobile-hub");
+    await refreshMobileHubStatus();
+    clearInterval(_mobPollTimer);
+    _mobPollTimer = setInterval(() => {
+      const modal = $("modal-mobile-hub");
+      if (!modal || modal.classList.contains("hidden")) {
+        clearInterval(_mobPollTimer);
+        _mobPollTimer = 0;
+        return;
+      }
+      refreshMobileHubStatus();
+    }, 3500);
+  }
+
+  if ($("btn-open-mobile-hub")) $("btn-open-mobile-hub").onclick = openMobileHubModal;
+  if ($("mob-refresh-net")) $("mob-refresh-net").onclick = refreshMobileHubStatus;
+  if ($("mob-enable-toggle")) {
+    $("mob-enable-toggle").onchange = async (e) => {
+      try {
+        const res = await api("/api/mobile/bridge/toggle", {
+          method: "POST",
+          body: JSON.stringify({ enabled: e.target.checked }),
+        });
+        renderMobileHub(res);
+        toast(res.running ? `手机访问服务已开启 (端口 ${res.port})` : "手机访问服务已关闭");
+      } catch (err) {
+        toast(err.message);
+        refreshMobileHubStatus();
+      }
+    };
+  }
+  if ($("mob-save-pin")) {
+    $("mob-save-pin").onclick = async () => {
+      try {
+        const res = await api("/api/mobile/bridge/toggle", {
+          method: "POST",
+          body: JSON.stringify({ pin: ($("mob-pin-input").value || "").trim() }),
+        });
+        renderMobileHub(res);
+        toast("访问密码已更新（已重置旧手机登录状态）");
+      } catch (err) { toast(err.message); }
+    };
+  }
+  if ($("mob-rand-pin")) {
+    $("mob-rand-pin").onclick = async () => {
+      try {
+        const res = await api("/api/mobile/bridge/toggle", {
+          method: "POST",
+          body: JSON.stringify({ regenerate_pin: true }),
+        });
+        renderMobileHub(res);
+        toast(`已生成新访问密码: ${res.pin}`);
+      } catch (err) { toast(err.message); }
+    };
+  }
+  if ($("mob-save-port")) {
+    $("mob-save-port").onclick = async () => {
+      try {
+        const res = await api("/api/mobile/bridge/toggle", {
+          method: "POST",
+          body: JSON.stringify({ port: Number($("mob-port-input").value || 18766) }),
+        });
+        renderMobileHub(res);
+        toast(`服务端口已切换为 ${res.port}`);
+      } catch (err) { toast(err.message); }
+    };
+  }
+  if ($("mob-interact-toggle")) {
+    $("mob-interact-toggle").onchange = async (e) => {
+      try {
+        const res = await api("/api/mobile/bridge/toggle", {
+          method: "POST",
+          body: JSON.stringify({ allow_interact: e.target.checked }),
+        });
+        renderMobileHub(res);
+        toast(e.target.checked ? "已允许手机端收藏/点赞/评论" : "已切换为手机端纯浏览只读模式");
+      } catch (err) { toast(err.message); }
+    };
+  }
+  if ($("mob-copy-url")) {
+    $("mob-copy-url").onclick = async () => {
+      const val = ($("mob-cur-url") && $("mob-cur-url").value) || "";
+      if (!val) { toast("请先开启手机访问服务"); return; }
+      try {
+        await navigator.clipboard.writeText(val);
+        toast("连接地址已复制到剪贴板");
+      } catch (_) {
+        $("mob-cur-url").select();
+        document.execCommand("copy");
+        toast("连接地址已复制");
+      }
+    };
+  }
+  if ($("mob-preview-local")) {
+    $("mob-preview-local").onclick = () => {
+      window.open("/m", "_blank");
+    };
+  }
+  if ($("mob-fw-btn")) {
+    $("mob-fw-btn").onclick = async () => {
+      try {
+        const res = await api("/api/mobile/bridge/firewall", { method: "POST" });
+        if (res.ok) toast("已请求添加 Windows 防火墙放行规则");
+        else toast(res.error || "放行失败");
+        setTimeout(refreshMobileHubStatus, 900);
+      } catch (err) { toast(err.message); }
+    };
+  }
+  if ($("mob-adb-btn")) {
+    $("mob-adb-btn").onclick = async () => {
+      try {
+        const res = await api("/api/mobile/bridge/adb-reverse", { method: "POST" });
+        if (res.ok) toast(`ADB USB 映射成功！安卓访问 http://127.0.0.1:${res.port}/m`);
+        else toast(res.error || "ADB 映射失败");
+        refreshMobileHubStatus();
+      } catch (err) { toast(err.message); }
+    };
+  }
+  setTimeout(refreshMobileHubStatus, 900);
+
+  // Boot: if opened directly with a video file, start player with lightweight /api/player-config (skipping 71-box scan)
   const bootOpen = window.__VB_BOOT_OPEN__;
   if (bootOpen && Array.isArray(bootOpen.videos) && bootOpen.videos.length) {
     _applyOpenFilePayload(bootOpen);
