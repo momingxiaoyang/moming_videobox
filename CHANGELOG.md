@@ -4,6 +4,18 @@
 
 ---
 
+## [v5.4] 2026-12-28 21:00
+### 手机伴侣 Wi-Fi / 热点极速加载优化
+- **HTTP/1.1 长连接复用 & Windows 移动热点识别**（[mobile_bridge.py](file:///G:/secert/VideoBox/mobile_bridge.py)）：
+  - 将远程服务底层 `WSGIRequestHandler` 升级为 **`HTTP/1.1` Keep-Alive**（替换原先 `HTTP/1.0` 每张缩略图都要重建 TCP 握手的开销），并自动识别 Windows 移动热点 `192.168.137.*` / Wi-Fi Direct 网卡。
+- **Gzip 传输压缩、缩略图缓存与轻量首屏接口**（[app.py](file:///G:/secert/VideoBox/app.py)）：
+  - 对 JSON / HTML / CSS / JS 响应自动启用 `gzip` 压缩；为 `/api/thumb/<id>` 开启 `10` 分钟本地缓存（`max-age=600`，避免滑动与返回重复拉图）；`/api/state?lite=1` 跳过全量视频历史与色彩字典大幅减小首屏包体。
+- **移动首屏分批懒加载与 `hls.js` 按需加载**（[mobile.html](file:///G:/secert/VideoBox/templates/mobile.html)、[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)）：
+  - 首屏不再预加载 `404 KB` 的 `hls.min.js`（iPhone Safari 原生支持 HLS，安卓端仅在需要转码时按需动态加载）。
+  - 收纳箱列表（每次 `14` 个）与视频列表（每次 `20` 个）改为 `IntersectionObserver` 滚动渐进渲染，避免首屏并发上百个缩略图请求堵塞 Wi-Fi 连接池。
+
+---
+
 ## [v5.3] 2026-12-28 18:35
 ### 记忆播放阈值模式自定义、每条视频观看时长统计与观看时长排行榜
 - **断点续播新增触发方式与自定义阈值**（[storage.py](file:///G:/secert/VideoBox/storage.py)、[index.html](file:///G:/secert/VideoBox/templates/index.html)、[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：

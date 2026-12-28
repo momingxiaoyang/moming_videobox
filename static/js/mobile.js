@@ -265,9 +265,8 @@
 
   async function loadInitialState(refresh = false) {
     try {
-      const data = await api(`/api/state${refresh ? "?refresh=1" : ""}`);
+      const data = await api(`/api/state?lite=1${refresh ? "&refresh=1" : ""}`);
       state.boxes = data.boxes || [];
-      state.rotations = data.video_rotations || {};
       renderBoxes();
       if (state.viewMode === "box_detail" && state.currentBox) {
         await openBox(state.currentBox, refresh);
@@ -281,42 +280,74 @@
     }
   }
 
+  let _boxObs = null;
   function renderBoxes() {
+    if (_boxObs) { _boxObs.disconnect(); _boxObs = null; }
     el.boxGrid.innerHTML = "";
     el.boxesEmpty.classList.toggle("hidden", state.boxes.length > 0);
-    state.boxes.forEach((box) => {
-      const card = document.createElement("div");
-      card.className = "m-box-card";
-      const thumbs = (box.preview_thumbs || []).slice(0, 4);
-      let thumbsHtml = "";
-      for (let i = 0; i < 4; i++) {
-        if (thumbs[i]) {
-          const src = prefs.coverMode ? `${thumbs[i]}?mode=cover` : thumbs[i];
-          thumbsHtml += `<img loading="lazy" src="${src}" alt="" />`;
-        } else {
-          thumbsHtml += `<div class="m-thumb-ph">🎬</div>`;
+    const total = state.boxes.length;
+    if (!total) return;
+
+    const BATCH = 14;
+    let rendered = 0;
+
+    const appendBoxes = (target) => {
+      const end = Math.min(total, target);
+      if (rendered >= end) return;
+      const oldSent = el.boxGrid.querySelector(".m-grid-sentinel");
+      const frag = document.createDocumentFragment();
+      for (let idx = rendered; idx < end; idx++) {
+        const box = state.boxes[idx];
+        const card = document.createElement("div");
+        card.className = "m-box-card";
+        const thumbs = (box.preview_thumbs || []).slice(0, 4);
+        let thumbsHtml = "";
+        for (let i = 0; i < 4; i++) {
+          if (thumbs[i]) {
+            const src = prefs.coverMode ? `${thumbs[i]}?mode=cover` : thumbs[i];
+            thumbsHtml += `<img loading="lazy" decoding="async" src="${src}" alt="" />`;
+          } else {
+            thumbsHtml += `<div class="m-thumb-ph">🎬</div>`;
+          }
         }
+        const badges = `${box.pinned ? '<span class="m-box-badge">📌</span>' : ""}${box.in_random !== false ? '<span class="m-box-badge">🎲</span>' : ""}`;
+        card.innerHTML = `
+          <div class="m-box-badges">${badges}</div>
+          ${state.allowManage ? '<button class="m-box-more" title="管理收纳箱">⋯</button>' : ""}
+          <div class="m-box-thumbs">${thumbsHtml}</div>
+          <div class="m-box-info">
+            <div class="m-box-name">${escapeHtml(box.name)}</div>
+            <div class="m-box-meta">${box.video_count || 0} 个 · ${fmtSize(box.total_size)}</div>
+          </div>
+        `;
+        const moreBtn = card.querySelector(".m-box-more");
+        if (moreBtn) {
+          moreBtn.onclick = (e) => { e.stopPropagation(); openBoxActions(box); };
+        }
+        card.onclick = () => openBox(box);
+        frag.appendChild(card);
       }
-      const badges = `${box.pinned ? '<span class="m-box-badge">📌</span>' : ""}${box.in_random !== false ? '<span class="m-box-badge">🎲</span>' : ""}`;
-      card.innerHTML = `
-        <div class="m-box-badges">${badges}</div>
-        ${state.allowManage ? '<button class="m-box-more" title="管理收纳箱">⋯</button>' : ""}
-        <div class="m-box-thumbs">${thumbsHtml}</div>
-        <div class="m-box-info">
-          <div class="m-box-name">${escapeHtml(box.name)}</div>
-          <div class="m-box-meta">${box.video_count || 0} 个 · ${fmtSize(box.total_size)}</div>
-        </div>
-      `;
-      const moreBtn = card.querySelector(".m-box-more");
-      if (moreBtn) {
-        moreBtn.onclick = (e) => {
-          e.stopPropagation();
-          openBoxActions(box);
-        };
+      rendered = end;
+      if (oldSent) {
+        el.boxGrid.insertBefore(frag, oldSent);
+        if (rendered >= total) { oldSent.remove(); if (_boxObs) { _boxObs.disconnect(); _boxObs = null; } }
+      } else {
+        el.boxGrid.appendChild(frag);
       }
-      card.onclick = () => openBox(box);
-      el.boxGrid.appendChild(card);
-    });
+    };
+
+    appendBoxes(BATCH);
+    if (rendered < total) {
+      const sent = document.createElement("div");
+      sent.className = "m-grid-sentinel";
+      sent.style.gridColumn = "1 / -1";
+      sent.style.height = "16px";
+      el.boxGrid.appendChild(sent);
+      _boxObs = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) appendBoxes(rendered + BATCH);
+      }, { root: el.pageBoxes.closest(".m-main") || null, rootMargin: "320px" });
+      _boxObs.observe(sent);
+    }
   }
 
   function setPage(mode) {
@@ -361,31 +392,66 @@
     });
   }
 
+  let _vidObs = null;
   function renderVideos(list) {
+    if (_vidObs) { _vidObs.disconnect(); _vidObs = null; }
     state.videosSorted = sortVideoList(list);
     el.videoStats.textContent = `${state.videosSorted.length} 个视频`;
     el.videosEmpty.classList.toggle("hidden", state.videosSorted.length > 0);
     el.videoGrid.innerHTML = "";
-    state.videosSorted.forEach((v, idx) => {
-      const card = document.createElement("div");
-      card.className = "m-vcard";
-      const dur = v.duration ? `<span class="m-vcard-dur">${fmtTime(v.duration)}</span>` : "";
-      const likes = v.likes ? `<span class="m-vcard-likes">👍 ${v.likes}</span>` : "";
-      card.innerHTML = `
-        <div class="m-vcard-poster">
-          <img loading="lazy" src="${thumbSrc(v)}" alt="" />
-          <button class="m-vcard-save" title="保存到手机">⬇</button>
-          ${likes}${dur}
-        </div>
-        <div class="m-vcard-title">${escapeHtml(v.name)}</div>
-      `;
-      card.querySelector(".m-vcard-save").onclick = (e) => {
-        e.stopPropagation();
-        openSaveSheet(v);
-      };
-      card.onclick = () => openPlayer(state.videosSorted, idx, false);
-      el.videoGrid.appendChild(card);
-    });
+    const total = state.videosSorted.length;
+    if (!total) return;
+
+    const BATCH = 20;
+    let rendered = 0;
+
+    const appendVids = (target) => {
+      const end = Math.min(total, target);
+      if (rendered >= end) return;
+      const oldSent = el.videoGrid.querySelector(".m-grid-sentinel");
+      const frag = document.createDocumentFragment();
+      for (let idx = rendered; idx < end; idx++) {
+        const v = state.videosSorted[idx];
+        const card = document.createElement("div");
+        card.className = "m-vcard";
+        const dur = v.duration ? `<span class="m-vcard-dur">${fmtTime(v.duration)}</span>` : "";
+        const likes = v.likes ? `<span class="m-vcard-likes">👍 ${v.likes}</span>` : "";
+        card.innerHTML = `
+          <div class="m-vcard-poster">
+            <img loading="lazy" decoding="async" src="${thumbSrc(v)}" alt="" />
+            <button class="m-vcard-save" title="保存到手机">⬇</button>
+            ${likes}${dur}
+          </div>
+          <div class="m-vcard-title">${escapeHtml(v.name)}</div>
+        `;
+        card.querySelector(".m-vcard-save").onclick = (e) => {
+          e.stopPropagation();
+          openSaveSheet(v);
+        };
+        card.onclick = () => openPlayer(state.videosSorted, idx, false);
+        frag.appendChild(card);
+      }
+      rendered = end;
+      if (oldSent) {
+        el.videoGrid.insertBefore(frag, oldSent);
+        if (rendered >= total) { oldSent.remove(); if (_vidObs) { _vidObs.disconnect(); _vidObs = null; } }
+      } else {
+        el.videoGrid.appendChild(frag);
+      }
+    };
+
+    appendVids(BATCH);
+    if (rendered < total) {
+      const sent = document.createElement("div");
+      sent.className = "m-grid-sentinel";
+      sent.style.gridColumn = "1 / -1";
+      sent.style.height = "16px";
+      el.videoGrid.appendChild(sent);
+      _vidObs = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) appendVids(rendered + BATCH);
+      }, { root: el.pageVideos.closest(".m-main") || null, rootMargin: "320px" });
+      _vidObs.observe(sent);
+    }
   }
 
   async function openBox(box, refresh = false) {
@@ -787,19 +853,35 @@
         applyVideoTransform();
       };
       el.video.play().catch(() => {});
-    } else if (window.Hls && window.Hls.isSupported()) {
-      const hls = new window.Hls({ maxBufferLength: 20, maxMaxBufferLength: 40 });
-      state.hls = hls;
-      hls.loadSource(info.hls_url);
-      hls.attachMedia(el.video);
-      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        if (token !== state.loadToken) return;
-        if (startTime > 3) el.video.currentTime = startTime;
+      return;
+    }
+
+    const startHlsJs = () => {
+      if (token !== state.loadToken) return;
+      if (window.Hls && window.Hls.isSupported()) {
+        const hls = new window.Hls({ maxBufferLength: 20, maxMaxBufferLength: 40 });
+        state.hls = hls;
+        hls.loadSource(info.hls_url);
+        hls.attachMedia(el.video);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          if (token !== state.loadToken) return;
+          if (startTime > 3) el.video.currentTime = startTime;
+          el.video.play().catch(() => {});
+        });
+      } else {
+        el.video.src = info.hls_url;
         el.video.play().catch(() => {});
-      });
+      }
+    };
+
+    if (window.Hls) {
+      startHlsJs();
     } else {
-      el.video.src = info.hls_url;
-      el.video.play().catch(() => {});
+      const s = document.createElement("script");
+      s.src = "/static/vendor/hls.min.js";
+      s.onload = startHlsJs;
+      s.onerror = startHlsJs;
+      document.head.appendChild(s);
     }
   }
 

@@ -1,5 +1,6 @@
 import argparse
 import atexit
+import gzip
 import hashlib
 import hmac
 from io import BytesIO
@@ -79,10 +80,29 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
 
 @app.after_request
-def _disable_app_shell_cache(resp):
+def _optimize_http_response(resp):
     path = request.path or ""
     if path in ("/", "/m") or path.startswith("/static/js/") or path.startswith("/static/css/"):
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+
+    if (
+        resp.status_code == 200
+        and "Content-Encoding" not in resp.headers
+        and "gzip" in (request.headers.get("Accept-Encoding") or "").lower()
+        and not path.startswith(("/api/video/", "/api/hls/", "/api/thumb/"))
+    ):
+        ctype = (resp.mimetype or "").lower()
+        if ctype.startswith(("text/", "application/json", "application/javascript", "application/manifest+json")):
+            if resp.direct_passthrough:
+                resp.direct_passthrough = False
+            raw = resp.get_data()
+            if len(raw) >= 512:
+                gz = gzip.compress(raw, compresslevel=5)
+                resp.set_data(gz)
+                resp.headers["Content-Encoding"] = "gzip"
+                resp.headers["Content-Length"] = str(len(gz))
+                resp.headers["Vary"] = "Accept-Encoding"
+                resp.headers.pop("Accept-Ranges", None)
     return resp
 
 store = LibraryStore()
@@ -491,12 +511,16 @@ def index():
 @app.route("/api/state")
 def api_state():
     refresh = request.args.get("refresh", "0") == "1"
+    lite = request.args.get("lite", "0") == "1"
     if refresh:
         _media().invalidate_thumbnails(None)
     boxes = store.list_boxes()
-    summaries = []
-    for box in boxes:
-        summaries.append(store.get_box_summary(box["id"], refresh=refresh))
+    summaries = [store.get_box_summary(box["id"], refresh=refresh) for box in boxes]
+    if lite:
+        return jsonify({
+            "boxes": summaries,
+            "preferences": {"cover_mode": bool(store.get_preferences().get("cover_mode", False))},
+        })
     social = store.get_social_snapshot()
     return jsonify({
         "boxes": summaries,
@@ -788,9 +812,9 @@ def api_thumb(video_id: str):
                 mimetype="image/jpeg",
                 last_modified=thumb_stat.st_mtime,
                 conditional=True,
-                max_age=0,
+                max_age=0 if force else 600,
             )
-            resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            resp.headers["Cache-Control"] = "no-cache, must-revalidate" if force else "private, max-age=600"
             return resp
         except OSError:
             pass

@@ -18,11 +18,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image
-from werkzeug.serving import make_server
+from werkzeug.serving import WSGIRequestHandler, make_server
 
 from config import BASE_DIR, IS_MACOS, IS_WINDOWS, PORTABLE_ROOT, VIDEO_EXTENSIONS
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class _KeepAliveRequestHandler(WSGIRequestHandler):
+    """Use HTTP/1.1 so mobile Wi-Fi browsers reuse persistent TCP connections."""
+    protocol_version = "HTTP/1.1"
 
 # ---------------------------------------------------------------------------
 # Pure-Python QR Code Generator (ISO 18004, Byte mode, ECC-M, Versions 1..8)
@@ -409,6 +414,8 @@ def _classify_adapter(name: str, ip: str) -> Tuple[str, str, int]:
         or "蓝牙" in low
     ):
         return ("virtual", "🌐 虚拟/VPN网卡", 3)
+    if ip.startswith("192.168.137.") or "wi-fi direct" in low or "hosted network" in low:
+        return ("wifi", "📡 电脑移动热点 (Wi-Fi)", 1)
     if (
         "wlan" in low
         or "wi-fi" in low
@@ -664,7 +671,13 @@ class RemoteServerManager:
                 self._stop_locked()
 
             try:
-                srv = make_server("0.0.0.0", int(port), flask_app, threaded=True)
+                srv = make_server(
+                    "0.0.0.0",
+                    int(port),
+                    flask_app,
+                    threaded=True,
+                    request_handler=_KeepAliveRequestHandler,
+                )
             except OSError as exc:
                 self._last_error = f"端口 {port} 已被占用或无权监听 ({exc})"
                 return False, self._last_error
