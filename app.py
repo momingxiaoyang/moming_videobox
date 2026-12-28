@@ -380,6 +380,7 @@ _REMOTE_READ_EXACT = {
     "/api/search",
     "/api/favorites",
     "/api/recent",
+    "/api/watch-leaderboard",
     "/api/random-feed",
 }
 _REMOTE_INTERACT_RE = re.compile(
@@ -878,7 +879,19 @@ def api_save_progress(video_id: str):
         dur = float(data.get("duration", 0.0) or 0.0)
         ended = bool(data.get("ended", False))
         record_recent = bool(data.get("record_recent", True))
-        saved = store.set_playback_position(video_id, pos, duration=dur, ended=ended, record_recent=record_recent)
+        watch_delta = float(data.get("watch_delta", 0.0) or 0.0)
+        session_watch_sec = float(data.get("session_watch_sec", 0.0) or 0.0)
+        count_play = bool(data.get("count_play", False))
+        saved = store.set_playback_position(
+            video_id,
+            pos,
+            duration=dur,
+            ended=ended,
+            record_recent=record_recent,
+            watch_delta=watch_delta,
+            session_watch_sec=session_watch_sec,
+            count_play=count_play,
+        )
         return jsonify({"ok": True, "progress": saved})
     except (ValueError, TypeError):
         return jsonify({"error": "无效的进度参数"}), 400
@@ -889,7 +902,18 @@ def api_recent_videos():
     if request.method == "DELETE":
         store.clear_recent_videos()
         return jsonify({"ok": True, "videos": []})
-    videos = store.list_recent_videos()
+    mode = (request.args.get("mode") or "recent").strip().lower()
+    if mode == "leaderboard":
+        videos = store.list_watch_leaderboard(limit=100)
+    else:
+        videos = store.list_recent_videos()
+    return jsonify({"count": len(videos), "videos": videos, "mode": mode})
+
+
+@app.route("/api/watch-leaderboard")
+def api_watch_leaderboard():
+    limit = max(1, min(int(request.args.get("limit", 100) or 100), 300))
+    videos = store.list_watch_leaderboard(limit=limit)
     return jsonify({"count": len(videos), "videos": videos})
 
 

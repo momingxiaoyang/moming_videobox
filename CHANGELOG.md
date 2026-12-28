@@ -4,6 +4,18 @@
 
 ---
 
+## [v5.3] 2026-12-28 18:35
+### 记忆播放阈值模式自定义、每条视频观看时长统计与观看时长排行榜
+- **断点续播新增触发方式与自定义阈值**（[storage.py](file:///G:/secert/VideoBox/storage.py)、[index.html](file:///G:/secert/VideoBox/templates/index.html)、[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：
+  - 在设置中心新增 `resume_mode` 与 `resume_threshold_sec`（默认 **`30` 秒**，可自由设置 `1 ~ 3600` 秒）：
+    - **实际观看时长模式（默认）**：仅按用户当前真实累计观看的播放时间计算，达到设定秒数才记忆断点（快速拖动进度条不会误记）。
+    - **进度条位置模式**：只要当前视频进度条时间超过设定秒数（含直接拖动进度条跳过阈值），即刻记忆该断点位置。
+- **全视频实际观看时长累计与排行榜**（[storage.py](file:///G:/secert/VideoBox/storage.py)、[app.py](file:///G:/secert/VideoBox/app.py)、[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)）：
+  - 新增 `video_watch_stats` 持久化记录每部视频的用户实际观看秒数与播放次数（电脑端与手机伴侣端观看均计入，文件磁盘重命名时自动迁移），并在历史卡片与网格中展示 `⏱ 已看 X分Y秒`。
+  - 在「🕒 最近播放」视图新增 **「🏆 观看时长排行榜」** 切换标签及 `/api/watch-leaderboard` 接口（`sort_videos` 同步支持 `watch_time` 排序），直观查看每个视频的累计播放耗时排名。
+
+---
+
 ## [v5.2] 2026-12-28 18:10
 ### 重构主/副窗口隔离与多开机制
 - **外部打开 MP4 自动新建独立副窗口，不再覆盖主窗口**（[app.py](file:///G:/secert/VideoBox/app.py)、[vb_window.js](file:///G:/secert/VideoBox/static/js/vb_window.js)）：

@@ -140,6 +140,8 @@ DEFAULT_PREFS = {
     "auto_hide_hud": True,
     "auto_hide_delay": 2.5,   # 2.0 | 3.0 | 5.0 seconds
     "resume_playback": False,
+    "resume_mode": "watch",        # "watch" (actual watched duration, default) | "position" (timeline pos)
+    "resume_threshold_sec": 30,    # seconds required before saving resume position
     "seek_preview": True,
     "tray_resident": False,
     "denoise_mode": "off",    # off | mild | ai
@@ -169,6 +171,7 @@ class LibraryStore:
                 "video_stretches": {},
                 "video_colors": {},
                 "playback_positions": {},
+                "video_watch_stats": {},
                 "recent_history": [],
                 "video_aliases": {},
                 "favorites": [],
@@ -179,7 +182,7 @@ class LibraryStore:
         )
         if "boxes" not in self._data or not isinstance(self._data["boxes"], list):
             self._data["boxes"] = []
-        for dict_key in ("video_rotations", "video_stretches", "video_colors", "playback_positions", "video_aliases", "video_likes", "video_comments"):
+        for dict_key in ("video_rotations", "video_stretches", "video_colors", "playback_positions", "video_watch_stats", "video_aliases", "video_likes", "video_comments"):
             if dict_key not in self._data or not isinstance(self._data[dict_key], dict):
                 self._data[dict_key] = {}
         if "recent_history" not in self._data or not isinstance(self._data["recent_history"], list):
@@ -369,30 +372,75 @@ class LibraryStore:
         duration: float = 0.0,
         ended: bool = False,
         record_recent: bool = True,
+        watch_delta: float = 0.0,
+        session_watch_sec: float = 0.0,
+        count_play: bool = False,
     ) -> Dict[str, Any]:
         p = max(0.0, float(pos or 0.0))
         dur = max(0.0, float(duration or 0.0))
+        clean_delta = max(0.0, min(60.0, float(watch_delta or 0.0)))
+        sess_watch = max(0.0, float(session_watch_sec or 0.0))
         now = time.time()
         with self._lock:
-            save_enabled = bool((self._data.get("preferences") or {}).get("resume_playback", False))
+            prefs = self._data.get("preferences") or {}
+            save_enabled = bool(prefs.get("resume_playback", False))
+            resume_mode = str(prefs.get("resume_mode") or "watch").strip().lower()
+            if resume_mode not in ("watch", "position"):
+                resume_mode = "watch"
+            threshold_sec = max(1.0, float(prefs.get("resume_threshold_sec", 30) or 30))
+
+            stats = self._data.setdefault("video_watch_stats", {})
+            stat = stats.get(video_id)
+            if not isinstance(stat, dict):
+                stat = {"total_watch_sec": 0.0, "play_count": 0, "last_watched_at": 0.0}
+                stats[video_id] = stat
+            if clean_delta > 0.0:
+                stat["total_watch_sec"] = round(float(stat.get("total_watch_sec", 0.0) or 0.0) + clean_delta, 2)
+            if count_play or int(stat.get("play_count", 0) or 0) == 0:
+                stat["play_count"] = int(stat.get("play_count", 0) or 0) + (1 if count_play or record_recent else 0)
+            stat["last_watched_at"] = now
+            file_path = self._video_index.get(video_id)
+            if file_path and os.path.isfile(file_path):
+                stat["path"] = to_portable_path(file_path)
+
             positions = self._data.setdefault("playback_positions", {})
             finished = ended or (dur > 15.0 and p >= dur * 0.95)
+            qualifies = (p >= threshold_sec) if resume_mode == "position" else (sess_watch >= threshold_sec and p >= 3.0)
+
+            changed_pos = False
             if not save_enabled:
                 saved = {"pos": 0.0, "duration": round(dur, 2), "updated_at": now}
-            elif finished or p < 3.0:
-                positions.pop(video_id, None)
+            elif finished:
+                if video_id in positions:
+                    positions.pop(video_id, None)
+                    changed_pos = True
                 saved = {"pos": 0.0, "duration": round(dur, 2), "updated_at": now}
-            else:
+            elif qualifies:
                 saved = {"pos": round(p, 2), "duration": round(dur, 2), "updated_at": now}
                 positions[video_id] = saved
+                changed_pos = True
+            else:
+                existing = positions.get(video_id) if isinstance(positions.get(video_id), dict) else {}
+                saved = {
+                    "pos": float(existing.get("pos", 0.0) or 0.0),
+                    "duration": round(dur, 2),
+                    "updated_at": now,
+                }
 
             if record_recent:
-                self._upsert_recent_locked(video_id, saved["pos"], dur, now)
-            if save_enabled or record_recent:
+                self._upsert_recent_locked(video_id, saved["pos"], dur, now, total_watch_sec=stat["total_watch_sec"])
+            if changed_pos or record_recent or clean_delta > 0.0 or count_play:
                 self._save_library()
-            return saved
+            return {
+                **saved,
+                "qualified": bool(save_enabled and qualifies and not finished),
+                "total_watch_sec": float(stat.get("total_watch_sec", 0.0) or 0.0),
+                "play_count": int(stat.get("play_count", 0) or 0),
+            }
 
-    def _upsert_recent_locked(self, video_id: str, pos: float, duration: float, played_at: float) -> None:
+    def _upsert_recent_locked(
+        self, video_id: str, pos: float, duration: float, played_at: float, total_watch_sec: float = 0.0
+    ) -> None:
         file_path = self._video_index.get(video_id)
         if not file_path or not os.path.isfile(file_path):
             return
@@ -405,6 +453,7 @@ class LibraryStore:
             "played_at": played_at,
             "pos": round(pos, 2),
             "duration": round(duration, 2),
+            "total_watch_sec": round(float(total_watch_sec or 0.0), 2),
         }
         hist.insert(0, entry)
         self._data["recent_history"] = hist[:60]
@@ -413,6 +462,7 @@ class LibraryStore:
         with self._lock:
             hist = list(self._data.get("recent_history") or [])
             positions = dict(self._data.get("playback_positions") or {})
+            watch_stats = dict(self._data.get("video_watch_stats") or {})
         out: List[Dict[str, Any]] = []
         for h in hist:
             raw_path = h.get("path") or ""
@@ -424,8 +474,42 @@ class LibraryStore:
                 continue
             vid = rec["id"]
             pos_info = positions.get(vid) or {}
+            wstat = watch_stats.get(vid) if isinstance(watch_stats.get(vid), dict) else {}
             rec["played_at"] = float(h.get("played_at") or rec["mtime"])
             rec["resume_pos"] = float(pos_info.get("pos", h.get("pos", 0.0)) or 0.0)
+            rec["total_watch_sec"] = float(wstat.get("total_watch_sec", h.get("total_watch_sec", 0.0)) or 0.0)
+            rec["play_count"] = int(wstat.get("play_count", 0) or 0)
+            out.append(rec)
+        return out
+
+    def list_watch_leaderboard(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock:
+            watch_stats = dict(self._data.get("video_watch_stats") or {})
+            positions = dict(self._data.get("playback_positions") or {})
+            hist = list(self._data.get("recent_history") or [])
+        hist_paths = {h.get("video_id"): h.get("path") for h in hist if isinstance(h, dict)}
+        ranked = sorted(
+            [
+                (vid, st)
+                for vid, st in watch_stats.items()
+                if isinstance(st, dict) and float(st.get("total_watch_sec", 0.0) or 0.0) > 0.0
+            ],
+            key=lambda kv: (-float(kv[1].get("total_watch_sec", 0.0) or 0.0), -float(kv[1].get("last_watched_at", 0.0) or 0.0)),
+        )
+        out: List[Dict[str, Any]] = []
+        for vid, st in ranked[: max(1, int(limit or 100))]:
+            raw_path = st.get("path") or hist_paths.get(vid) or ""
+            abs_path = resolve_portable_path(raw_path) if raw_path else self._video_index.get(vid, "")
+            if not abs_path or not os.path.isfile(abs_path):
+                continue
+            rec = self._build_external_video_record(abs_path, box_name="观看时长榜", box_id=None)
+            if not rec:
+                continue
+            pos_info = positions.get(vid) or {}
+            rec["played_at"] = float(st.get("last_watched_at") or rec["mtime"])
+            rec["resume_pos"] = float(pos_info.get("pos", 0.0) or 0.0)
+            rec["total_watch_sec"] = float(st.get("total_watch_sec", 0.0) or 0.0)
+            rec["play_count"] = int(st.get("play_count", 0) or 0)
             out.append(rec)
         return out
 
@@ -788,6 +872,7 @@ class LibraryStore:
             fav_set = set(self._data["favorites"])
             likes_map = self._data["video_likes"]
             comments_map = self._data["video_comments"]
+            watch_map = self._data.get("video_watch_stats") or {}
             for v in videos:
                 rel_p = str(v.get("rel_path") or "").replace("\\", "/")
                 if rel_p:
@@ -810,6 +895,9 @@ class LibraryStore:
                 v["is_favorite"] = vid in fav_set
                 v["likes"] = int(likes_map.get(vid, 0))
                 v["comment_count"] = len(comments_map.get(vid, []))
+                wstat = watch_map.get(vid) if isinstance(watch_map.get(vid), dict) else {}
+                v["total_watch_sec"] = float(wstat.get("total_watch_sec", 0.0) or 0.0)
+                v["play_count"] = int(wstat.get("play_count", 0) or 0)
 
         return {
             "box": box,
@@ -1025,6 +1113,9 @@ class LibraryStore:
                     is_fav = vid in self._data["favorites"]
                     likes_cnt = int(self._data["video_likes"].get(vid, 0))
                     cmt_cnt = len(self._data["video_comments"].get(vid, []))
+                    wstat = (self._data.get("video_watch_stats") or {}).get(vid)
+                    watch_sec = float(wstat.get("total_watch_sec", 0.0) or 0.0) if isinstance(wstat, dict) else 0.0
+                    play_cnt = int(wstat.get("play_count", 0) or 0) if isinstance(wstat, dict) else 0
                 videos.append({
                     "id": vid,
                     "box_id": box_id,
@@ -1035,6 +1126,8 @@ class LibraryStore:
                     "is_favorite": is_fav,
                     "likes": likes_cnt,
                     "comment_count": cmt_cnt,
+                    "total_watch_sec": watch_sec,
+                    "play_count": play_cnt,
                     "filename": os.path.basename(fp),
                     "rel_path": rel_path,
                     "path": fp,
@@ -1158,6 +1251,13 @@ class LibraryStore:
             positions = self._data.setdefault("playback_positions", {})
             if video_id in positions and new_id != video_id:
                 positions[new_id] = positions.pop(video_id)
+
+            wstats = self._data.setdefault("video_watch_stats", {})
+            if video_id in wstats and new_id != video_id:
+                old_ws = wstats.pop(video_id)
+                if isinstance(old_ws, dict):
+                    old_ws["path"] = to_portable_path(new_path)
+                    wstats[new_id] = old_ws
 
             if new_id != video_id:
                 new_portable = to_portable_path(new_path)
@@ -1481,6 +1581,9 @@ class LibraryStore:
             is_fav = vid in self._data["favorites"]
             likes_cnt = int(self._data["video_likes"].get(vid, 0))
             cmt_cnt = len(self._data["video_comments"].get(vid, []))
+            wstat = (self._data.get("video_watch_stats") or {}).get(vid)
+            watch_sec = float(wstat.get("total_watch_sec", 0.0) or 0.0) if isinstance(wstat, dict) else 0.0
+            play_cnt = int(wstat.get("play_count", 0) or 0) if isinstance(wstat, dict) else 0
         meta = self.get_cached_meta(fp, size, mtime)
         ext = os.path.splitext(fp)[1].lower()
         orig_stem = os.path.splitext(os.path.basename(fp))[0]
@@ -1494,6 +1597,8 @@ class LibraryStore:
             "is_favorite": is_fav,
             "likes": likes_cnt,
             "comment_count": cmt_cnt,
+            "total_watch_sec": watch_sec,
+            "play_count": play_cnt,
             "filename": os.path.basename(fp),
             "rel_path": os.path.basename(fp),
             "path": fp,
@@ -1564,6 +1669,8 @@ def sort_videos(videos: List[Dict[str, Any]], sort_by: str = "name", sort_order:
         return sorted(videos, key=lambda v: (v.get("size") or 0, natural_sort_key(v["filename"])), reverse=reverse)
     if sort_by == "likes":
         return sorted(videos, key=lambda v: (int(v.get("likes") or 0), natural_sort_key(v.get("name") or v["filename"])), reverse=reverse)
+    if sort_by == "watch_time":
+        return sorted(videos, key=lambda v: (float(v.get("total_watch_sec") or 0.0), natural_sort_key(v.get("name") or v["filename"])), reverse=reverse)
     if sort_by == "duration":
         return sorted(
             videos,

@@ -25,6 +25,8 @@
       auto_hide_hud: true,
       auto_hide_delay: 2.5,
       resume_playback: false,
+      resume_mode: "watch",
+      resume_threshold_sec: 30,
       seek_preview: true,
       tray_resident: false,
       denoise_mode: "off",
@@ -42,6 +44,8 @@
     abLoop: { a: null, b: null },
     playbackPositions: {},   // video_id -> { pos, duration, updated_at }
     recentVideos: [],
+    recentViewMode: "recent", // recent | leaderboard
+    watchSession: { videoId: null, totalSec: 0, lastTickAt: 0, pendingDelta: 0, countedPlay: false },
     libraryLoaded: false,
     activeView: "overview", // overview | box-grid | global-search | favorites | recent
     currentBoxId: null,
@@ -1465,7 +1469,7 @@
 
   const gridObservers = new WeakMap();
 
-  function _createVideoCardElement(video, idx, defaultBoxName, onPlayItem) {
+  function _createVideoCardElement(video, idx, defaultBoxName, onPlayItem, options = {}) {
     const card = document.createElement("div");
     card.className = "video-card";
     card.dataset.videoId = video.id;
@@ -1500,6 +1504,13 @@
     };
 
     thumbWrap.append(img, grad, leftBadge, rightBadge, editBtn);
+    if (options && options.showRankBadge) {
+      const rankBadge = document.createElement("div");
+      rankBadge.className = "thumb-badge-rank";
+      const medal = idx === 0 ? "🥇" : (idx === 1 ? "🥈" : (idx === 2 ? "🥉" : "🏆"));
+      rankBadge.textContent = `${medal} #${idx + 1}`;
+      thumbWrap.appendChild(rankBadge);
+    }
     if (video.is_favorite) {
       const favBadge = document.createElement("div");
       favBadge.className = "thumb-badge-fav";
@@ -1602,6 +1613,9 @@
     meta.className = "video-card-meta";
     const boxLabel = video.box_name || defaultBoxName || getBoxName(video.box_id);
     const metaParts = [`@${boxLabel}`, formatDate(video.mtime)];
+    if ((video.total_watch_sec || 0) >= 1) {
+      metaParts.push(`⏱ 已看 ${formatWatchHuman(video.total_watch_sec)}`);
+    }
     if ((video.likes || 0) > 0) metaParts.push(`❤️ ${video.likes}`);
     if ((video.comment_count || 0) > 0) metaParts.push(`💬 ${video.comment_count}`);
     meta.textContent = metaParts.join(" · ");
@@ -1616,7 +1630,7 @@
     return card;
   }
 
-  function renderVideoCardList(container, videos, defaultBoxName, onPlayItem) {
+  function renderVideoCardList(container, videos, defaultBoxName, onPlayItem, options = {}) {
     const prevObs = gridObservers.get(container);
     if (prevObs) {
       prevObs.disconnect();
@@ -1635,7 +1649,7 @@
       const sentinel = container.querySelector(".grid-sentinel");
       const frag = document.createDocumentFragment();
       for (let i = rendered; i < end; i++) {
-        frag.appendChild(_createVideoCardElement(videos[i], i, defaultBoxName, onPlayItem));
+        frag.appendChild(_createVideoCardElement(videos[i], i, defaultBoxName, onPlayItem, options));
       }
       rendered = end;
       if (sentinel) {
@@ -1927,29 +1941,59 @@
     });
   }
 
+  function formatWatchHuman(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    if (s < 60) return `${s}秒`;
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) return `${h}小时${m}分`;
+    return r > 0 ? `${m}分${r}秒` : `${m}分钟`;
+  }
+
   async function openRecentView() {
     showView("recent");
     await fetchAndRenderRecent();
   }
 
   async function fetchAndRenderRecent() {
-    if (el.recentStats) el.recentStats.textContent = "正在加载最近播放...";
+    const isRank = state.recentViewMode === "leaderboard";
+    if ($("btn-recent-tab-history")) $("btn-recent-tab-history").classList.toggle("active", !isRank);
+    if ($("btn-recent-tab-rank")) $("btn-recent-tab-rank").classList.toggle("active", isRank);
+    if (el.recentStats) el.recentStats.textContent = isRank ? "正在加载观看时长排行榜..." : "正在加载最近播放...";
     try {
-      const res = await api("/api/recent");
+      const res = await api(`/api/recent?mode=${encodeURIComponent(state.recentViewMode)}`);
       state.recentVideos = res.videos || [];
       renderSidebar();
-      if (el.recentStats) el.recentStats.textContent = `最近播放 ${state.recentVideos.length} 个视频`;
+      const totalWatch = state.recentVideos.reduce((acc, v) => acc + (Number(v.total_watch_sec) || 0), 0);
+      if (el.recentStats) {
+        el.recentStats.textContent = isRank
+          ? `观看时长榜 Top ${state.recentVideos.length} · 总观看 ${formatWatchHuman(totalWatch)}`
+          : `最近播放 ${state.recentVideos.length} 个视频 · 累计 ${formatWatchHuman(totalWatch)}`;
+      }
       const isEmpty = state.recentVideos.length === 0;
       if (el.recentEmpty) el.recentEmpty.classList.toggle("hidden", !isEmpty);
       if (el.recentVideoGrid) el.recentVideoGrid.classList.toggle("hidden", isEmpty);
       if (!isEmpty && el.recentVideoGrid) {
-        renderVideoCardList(el.recentVideoGrid, state.recentVideos, "最近播放", (idx) => {
+        renderVideoCardList(el.recentVideoGrid, state.recentVideos, isRank ? "观看时长榜" : "最近播放", (idx) => {
           openPlayer(null, state.recentVideos, idx);
-        });
+        }, { showRankBadge: isRank });
       }
     } catch (err) {
       toast(`加载最近播放失败: ${err.message}`);
     }
+  }
+  if ($("btn-recent-tab-history")) {
+    $("btn-recent-tab-history").onclick = () => {
+      state.recentViewMode = "recent";
+      fetchAndRenderRecent();
+    };
+  }
+  if ($("btn-recent-tab-rank")) {
+    $("btn-recent-tab-rank").onclick = () => {
+      state.recentViewMode = "leaderboard";
+      fetchAndRenderRecent();
+    };
   }
 
   async function probeBoxMetadataInBackground(boxId) {
@@ -2088,23 +2132,81 @@
     if (el.playerResumePill) el.playerResumePill.classList.add("hidden");
   }
 
+  function resetWatchSession(videoId) {
+    state.watchSession = {
+      videoId: videoId || null,
+      totalSec: 0,
+      lastTickAt: 0,
+      pendingDelta: 0,
+      countedPlay: false,
+    };
+  }
+
+  function tickWatchClock() {
+    const ws = state.watchSession;
+    if (!ws || !state.playerOpen || !state.currentVideo || ws.videoId !== state.currentVideo.id) {
+      return;
+    }
+    const now = performance.now();
+    if (!isPlayerPaused()) {
+      if (ws.lastTickAt > 0) {
+        const elapsed = Math.min(5.0, Math.max(0, (now - ws.lastTickAt) / 1000));
+        ws.totalSec += elapsed;
+        ws.pendingDelta += elapsed;
+      }
+      ws.lastTickAt = now;
+    } else {
+      ws.lastTickAt = 0;
+    }
+  }
+
   async function saveCurrentProgress(ended = false, useBeacon = false) {
     const vid = state.currentVideo && state.currentVideo.id;
     if (!vid) return;
+    tickWatchClock();
+    const ws = state.watchSession && state.watchSession.videoId === vid ? state.watchSession : null;
+    const watchDelta = ws ? ws.pendingDelta : 0;
+    const sessWatchSec = ws ? ws.totalSec : 0;
+    const countPlay = Boolean(ws && !ws.countedPlay && (sessWatchSec >= 1 || ended));
+    if (ws) {
+      ws.pendingDelta = 0;
+      if (countPlay) ws.countedPlay = true;
+    }
+
     const pos = getPlayerTime();
     const dur = getEffectiveDuration();
     const savePosEnabled = Boolean(state.preferences.resume_playback);
-    if (!ended && pos < 3 && !savePosEnabled) return;
-    const payload = { pos: savePosEnabled ? pos : 0, duration: dur, ended: Boolean(ended), record_recent: true };
-    if (!savePosEnabled) {
-      delete state.playbackPositions[vid];
-    } else if (ended || (dur > 15 && pos >= dur * 0.95)) {
-      delete state.playbackPositions[vid];
-    } else if (pos >= 3) {
-      state.playbackPositions[vid] = { pos, duration: dur };
+    const resumeMode = String(state.preferences.resume_mode || "watch");
+    const thresholdSec = Math.max(1, Number(state.preferences.resume_threshold_sec ?? 30));
+    const finished = Boolean(ended || (dur > 15 && pos >= dur * 0.95));
+    const qualifies = resumeMode === "position"
+      ? pos >= thresholdSec
+      : (sessWatchSec >= thresholdSec && pos >= 3);
+
+    if (savePosEnabled) {
+      if (finished) {
+        delete state.playbackPositions[vid];
+      } else if (qualifies) {
+        state.playbackPositions[vid] = { pos, duration: dur };
+      }
     } else {
+      delete state.playbackPositions[vid];
+    }
+
+    if (!ended && watchDelta < 0.2 && !countPlay && !(savePosEnabled && qualifies)) {
       return;
     }
+
+    const payload = {
+      pos: (savePosEnabled && qualifies && !finished) ? pos : 0,
+      duration: dur,
+      ended: Boolean(ended),
+      record_recent: true,
+      watch_delta: Number(watchDelta.toFixed(2)),
+      session_watch_sec: Number(sessWatchSec.toFixed(2)),
+      count_play: countPlay,
+    };
+
     if (useBeacon && navigator.sendBeacon) {
       try {
         navigator.sendBeacon(
@@ -2115,12 +2217,18 @@
       } catch (_) {}
     }
     try {
-      await fetch(`/api/video/${vid}/progress`, {
+      const res = await fetch(`/api/video/${vid}/progress`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
         keepalive: true,
       });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.progress && typeof data.progress.total_watch_sec === "number") {
+          state.currentVideo.total_watch_sec = data.progress.total_watch_sec;
+        }
+      }
     } catch (_) {}
   }
 
@@ -2194,6 +2302,7 @@
     state.currentIndex = idx;
     const video = state.queue[idx];
     state.currentVideo = video;
+    resetWatchSession(video.id);
     if (state.randomFeedMode && video.box_id) {
       state.playingBoxId = video.box_id;
     }
@@ -4818,7 +4927,11 @@
   function openSettingsModal() {
     $("set-auto-hide").checked = state.preferences.auto_hide_hud !== false;
     $("set-hide-delay").value = String(state.preferences.auto_hide_delay || 2.5);
-    $("set-resume-play").checked = Boolean(state.preferences.resume_playback);
+    const resumeOn = Boolean(state.preferences.resume_playback);
+    $("set-resume-play").checked = resumeOn;
+    if ($("set-resume-mode")) $("set-resume-mode").value = state.preferences.resume_mode || "watch";
+    if ($("set-resume-threshold")) $("set-resume-threshold").value = String(Math.max(1, Number(state.preferences.resume_threshold_sec ?? 30)));
+    if ($("resume-rule-row")) $("resume-rule-row").classList.toggle("disabled", !resumeOn);
     $("set-seek-preview").checked = state.preferences.seek_preview !== false;
     if ($("set-denoise-mode")) {
       $("set-denoise-mode").value = state.preferences.denoise_mode || "off";
@@ -4836,8 +4949,24 @@
   $("set-resume-play").addEventListener("change", (e) => {
     const val = Boolean(e.target.checked);
     savePreference({ resume_playback: val });
+    if ($("resume-rule-row")) $("resume-rule-row").classList.toggle("disabled", !val);
     toast(val ? "已开启自动保存播放进度与断点续播" : "已关闭自动保存播放进度");
   });
+  if ($("set-resume-mode")) {
+    $("set-resume-mode").addEventListener("change", (e) => {
+      const m = e.target.value === "position" ? "position" : "watch";
+      savePreference({ resume_mode: m });
+      toast(m === "watch" ? "已切换为按实际观看时长判定记忆" : "已切换为按进度条位置判定记忆");
+    });
+  }
+  if ($("set-resume-threshold")) {
+    $("set-resume-threshold").addEventListener("change", (e) => {
+      const sec = Math.max(1, Math.min(3600, Math.round(Number(e.target.value) || 30)));
+      e.target.value = String(sec);
+      savePreference({ resume_threshold_sec: sec });
+      toast(`记忆触发时长已设为 ${sec} 秒`);
+    });
+  }
   $("set-seek-preview").addEventListener("change", (e) => savePreference({ seek_preview: Boolean(e.target.checked) }));
   if ($("set-denoise-mode")) {
     $("set-denoise-mode").addEventListener("change", (e) => setDenoiseMode(e.target.value || "off"));
@@ -5282,14 +5411,17 @@
     setInterval(checkPendingOpenFile, 1800);
   }
   setInterval(() => {
-    if (state.playerOpen && state.currentVideo && !isPlayerPaused()) {
-      const now = performance.now();
-      if (now - _lastProgressSaveAt >= 4000) {
-        _lastProgressSaveAt = now;
-        saveCurrentProgress(false);
+    if (state.playerOpen && state.currentVideo) {
+      tickWatchClock();
+      if (!isPlayerPaused()) {
+        const now = performance.now();
+        if (now - _lastProgressSaveAt >= 4000) {
+          _lastProgressSaveAt = now;
+          saveCurrentProgress(false);
+        }
       }
     }
-  }, 2000);
+  }, 1000);
   window.addEventListener("beforeunload", () => {
     if (state.playerOpen && state.currentVideo) {
       saveCurrentProgress(false, true);

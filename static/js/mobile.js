@@ -36,6 +36,8 @@
     rotations: {},
     deferredPrompt: null,
     seekDragging: false,
+    watchSession: { videoId: null, totalSec: 0, lastTickAt: 0, pendingDelta: 0, countedPlay: false },
+    lastSaveAt: 0,
     fsCurrentPath: "",
     fsParentPath: "",
     actionBox: null,
@@ -807,6 +809,7 @@
     const v = state.queue[state.index];
     const token = ++state.loadToken;
     el.pTitle.textContent = v.name || "视频";
+    state.watchSession = { videoId: v.id, totalSec: 0, lastTickAt: 0, pendingDelta: 0, countedPlay: false };
     el.pSub.textContent = `${state.index + 1} / ${state.queue.length}${state.randomMode ? " · 🎲 随机刷" : ""}`;
     el.pCur.textContent = "00:00";
     el.pDur.textContent = fmtTime(v.duration || 0);
@@ -844,7 +847,42 @@
     playIndex(state.index);
   }
 
+  function flushMobileWatch(ended = false) {
+    const ws = state.watchSession;
+    const v = state.queue[state.index];
+    if (!v || !ws || ws.videoId !== v.id) return;
+    const now = performance.now();
+    if (!el.video.paused && ws.lastTickAt > 0) {
+      const dt = Math.min(5.0, Math.max(0, (now - ws.lastTickAt) / 1000));
+      ws.totalSec += dt;
+      ws.pendingDelta += dt;
+    }
+    ws.lastTickAt = el.video.paused ? 0 : now;
+    if (!ended && ws.pendingDelta < 0.5 && ws.countedPlay) return;
+    const watchDelta = ws.pendingDelta;
+    const sessWatch = ws.totalSec;
+    const countPlay = !ws.countedPlay && (sessWatch >= 1 || ended);
+    ws.pendingDelta = 0;
+    if (countPlay) ws.countedPlay = true;
+    fetch(`/api/video/${v.id}/progress`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pos: el.video.currentTime || 0,
+        duration: el.video.duration || 0,
+        ended: Boolean(ended),
+        record_recent: true,
+        watch_delta: Number(watchDelta.toFixed(2)),
+        session_watch_sec: Number(sessWatch.toFixed(2)),
+        count_play: countPlay,
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  }
+
   function closePlayer() {
+    flushMobileWatch(false);
     state.loadToken++;
     destroyHls();
     el.video.pause();
@@ -856,6 +894,7 @@
   }
 
   function stepVideo(dir) {
+    flushMobileWatch(false);
     if (!state.queue.length) return;
     if (!state.randomMode) { playIndex(state.index + dir); return; }
     if (dir < 0 && state.randomPos > 0) {
@@ -878,16 +917,36 @@
 
   el.video.addEventListener("canplay", () => el.loadingPill.classList.add("hidden"));
   el.video.addEventListener("waiting", () => el.loadingPill.classList.remove("hidden"));
-  el.video.addEventListener("playing", () => { el.loadingPill.classList.add("hidden"); el.playInd.classList.add("hidden"); });
-  el.video.addEventListener("pause", () => { if (!el.playerOverlay.classList.contains("hidden")) el.playInd.classList.remove("hidden"); });
+  el.video.addEventListener("playing", () => {
+    el.loadingPill.classList.add("hidden");
+    el.playInd.classList.add("hidden");
+    if (state.watchSession) state.watchSession.lastTickAt = performance.now();
+  });
+  el.video.addEventListener("pause", () => {
+    flushMobileWatch(false);
+    if (!el.playerOverlay.classList.contains("hidden")) el.playInd.classList.remove("hidden");
+  });
   el.video.addEventListener("timeupdate", () => {
+    const now = performance.now();
+    if (!el.video.paused && state.watchSession && state.watchSession.videoId === (state.queue[state.index] && state.queue[state.index].id)) {
+      if (state.watchSession.lastTickAt > 0) {
+        const dt = Math.min(5.0, Math.max(0, (now - state.watchSession.lastTickAt) / 1000));
+        state.watchSession.totalSec += dt;
+        state.watchSession.pendingDelta += dt;
+      }
+      state.watchSession.lastTickAt = now;
+      if (now - state.lastSaveAt >= 4000) {
+        state.lastSaveAt = now;
+        flushMobileWatch(false);
+      }
+    }
     if (state.seekDragging) return;
     const dur = el.video.duration || 0;
     const cur = el.video.currentTime || 0;
     el.pCur.textContent = fmtTime(cur);
     if (dur > 0) { el.pDur.textContent = fmtTime(dur); el.pSeek.value = Math.round((cur / dur) * 1000); }
   });
-  el.video.addEventListener("ended", () => { if (prefs.playMode === "sequence") stepVideo(1); });
+  el.video.addEventListener("ended", () => { flushMobileWatch(true); if (prefs.playMode === "sequence") stepVideo(1); });
 
   el.pSeek.addEventListener("input", () => {
     state.seekDragging = true;
