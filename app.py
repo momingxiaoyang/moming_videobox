@@ -88,32 +88,54 @@ def _disable_app_shell_cache(resp):
 store = LibraryStore()
 remote_bridge = RemoteServerManager()
 _main_window = None
+_main_window_lock = threading.Lock()
 _app_shutting_down = False
 _main_window_closed = False
 _force_quit_requested = False
 _tray_icon = None
 _server_url = ""
+_running_port = 0
 _mini_windows = {}
 _mini_windows_lock = threading.Lock()
 _mini_spawn_count = 0
+_secondary_windows = {}
+_secondary_windows_lock = threading.Lock()
+_secondary_spawn_count = 0
 _open_lock = threading.Lock()
 _open_seq = 0
 _open_payload = None
+_open_payloads_by_seq = {}
 
 
 def _focus_main_window() -> None:
     _win_focus_main(_main_window)
 
 
-def _queue_open_file(file_path: str) -> dict:
+def _resolve_window(win_id: str = ""):
+    wid = (win_id or "").strip()
+    if wid and wid != "main":
+        with _mini_windows_lock:
+            w = _mini_windows.get(wid)
+        if w is not None:
+            return w
+        with _secondary_windows_lock:
+            w = _secondary_windows.get(wid)
+        if w is not None:
+            return w
+    return _main_window
+
+
+def _queue_open_file(file_path: str, notify_existing_main: bool = False) -> dict:
     global _open_seq, _open_payload
     queue = store.resolve_open_file_queue(file_path)
     with _open_lock:
         _open_seq += 1
         payload = {"seq": _open_seq, **queue}
-        _open_payload = payload
+        _open_payloads_by_seq[_open_seq] = payload
+        if notify_existing_main:
+            _open_payload = payload
 
-    if _main_window is not None:
+    if notify_existing_main and _main_window is not None:
         def _notify():
             _focus_main_window()
             try:
@@ -165,7 +187,7 @@ def _cleanup_running_port(expected_port: int) -> None:
         pass
 
 
-def _try_forward_to_running_instance(port: int, file_path: str) -> bool:
+def _try_forward_to_running_instance(port: int, file_path: Optional[str]) -> bool:
     candidates = []
     recorded = _read_running_port()
     for p in (recorded, port):
@@ -182,12 +204,20 @@ def _try_forward_to_running_instance(port: int, file_path: str) -> bool:
                 info = json.loads(resp.read().decode("utf-8"))
             if info.get("app") != "VideoBox" or not info.get("ok") or info.get("closing"):
                 continue
-            req = urllib.request.Request(
-                f"{base}/api/open-file",
-                data=json.dumps({"path": file_path}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            if file_path:
+                req = urllib.request.Request(
+                    f"{base}/api/open-file",
+                    data=json.dumps({"path": file_path, "spawn_window": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+            else:
+                req = urllib.request.Request(
+                    f"{base}/api/open-main",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
             with urllib.request.urlopen(req, timeout=2.5) as resp2:
                 res = json.loads(resp2.read().decode("utf-8"))
             if res.get("ok"):
@@ -430,14 +460,29 @@ def _enforce_remote_security():
 
 @app.route("/")
 def index():
-    with _open_lock:
-        boot_open = dict(_open_payload) if _open_payload else None
-    has_ext = bool(boot_open and boot_open.get("videos"))
+    mode = (request.args.get("mode") or "").strip().lower()
+    win_id = (request.args.get("win_id") or "main").strip() or "main"
+    try:
+        ext_seq = int(request.args.get("ext_seq") or 0)
+    except (ValueError, TypeError):
+        ext_seq = 0
+
+    is_external_only = mode == "external"
+    boot_open = None
+    if is_external_only:
+        with _open_lock:
+            if ext_seq and ext_seq in _open_payloads_by_seq:
+                boot_open = dict(_open_payloads_by_seq[ext_seq])
+            elif _open_payload:
+                boot_open = dict(_open_payload)
+    has_ext = bool(is_external_only and boot_open and boot_open.get("videos"))
     return render_template(
         "index.html",
         external_open=has_ext,
+        external_only=is_external_only,
+        win_id=win_id,
         native_mpv=mpv_registry.is_active_backend(),
-        desktop_frameless=bool(IS_WINDOWS and _main_window is not None),
+        desktop_frameless=bool(IS_WINDOWS and (_main_window is not None or is_external_only)),
         boot_open=boot_open,
     )
 
@@ -1080,6 +1125,15 @@ def api_media_release():
         mpv_registry.terminate_all()
         killed = _media().kill_all_ffmpeg()
         return jsonify({"ok": True, "killed": killed})
+    win_id = (data.get("win_id") or "").strip()
+    if win_id:
+        host = mpv_registry.get_host(win_id)
+        if host is not None:
+            if win_id == "main":
+                host.control("stop", {})
+            else:
+                mpv_registry.remove_host(win_id)
+        return jsonify({"ok": True, "win_id": win_id})
     vid = (data.get("video_id") or "").strip()
     killed = 0
     if vid:
@@ -1102,9 +1156,8 @@ def api_mpv_status():
 def api_mpv_tracks():
     if not mpv_registry.is_active_backend():
         return jsonify({"audio": [], "sub": [], "aid": None, "sid": None, "sub_scale": 1.0, "sub_pos": 100})
-    target = (request.args.get("target") or "main").strip()
     win_id = (request.args.get("win_id") or "").strip()
-    host_key = win_id if (target == "mini" and win_id) else "main"
+    host_key = win_id if win_id else "main"
     host = mpv_registry.get_host(host_key)
     if host is None:
         return jsonify({"audio": [], "sub": [], "aid": None, "sid": None, "sub_scale": 1.0, "sub_pos": 100})
@@ -1116,9 +1169,8 @@ def api_mpv_load():
     if not mpv_registry.is_active_backend():
         return jsonify({"ok": False, "error": "libmpv 不可用"}), 503
     data = request.get_json(silent=True) or {}
-    target = (data.get("target") or "main").strip()
     win_id = (data.get("win_id") or "").strip()
-    host_key = win_id if (target == "mini" and win_id) else "main"
+    host_key = win_id if win_id else "main"
     host = mpv_registry.get_host(host_key)
     if host is None:
         return jsonify({"ok": False, "error": "播放宿主未就绪"}), 503
@@ -1160,9 +1212,8 @@ def api_mpv_control():
     if not mpv_registry.is_active_backend():
         return jsonify({"ok": False, "error": "libmpv 不可用"}), 503
     data = request.get_json(silent=True) or {}
-    target = (data.get("target") or "main").strip()
     win_id = (data.get("win_id") or "").strip()
-    host_key = win_id if (target == "mini" and win_id) else "main"
+    host_key = win_id if win_id else "main"
     host = mpv_registry.get_host(host_key)
     if host is None:
         return jsonify({"ok": False, "error": "播放宿主未就绪"}), 503
@@ -1485,26 +1536,45 @@ def api_mini_window_topmost(win_id: str):
 
 @app.route("/api/ping")
 def api_ping():
-    if _app_shutting_down or _main_window_closed:
+    if _app_shutting_down:
         return jsonify({"app": "VideoBox", "ok": False, "closing": True}), 503
-    return jsonify({"app": "VideoBox", "ok": True})
+    return jsonify({"app": "VideoBox", "ok": True, "has_main": _main_window is not None})
+
+
+@app.route("/api/open-main", methods=["POST"])
+def api_open_main():
+    if _app_shutting_down:
+        return jsonify({"ok": False, "error": "应用正在关闭"}), 503
+    with _main_window_lock:
+        has_main = _main_window is not None
+    if has_main:
+        threading.Thread(target=_focus_main_window, daemon=True).start()
+        return jsonify({"ok": True, "action": "focused"})
+    if _server_url:
+        threading.Thread(target=_spawn_main_window, daemon=True).start()
+        return jsonify({"ok": True, "action": "spawned"})
+    return jsonify({"ok": False, "error": "服务尚未就绪"}), 503
 
 
 @app.route("/api/open-file", methods=["POST"])
 def api_open_file():
-    if _app_shutting_down or _main_window_closed:
+    if _app_shutting_down:
         return jsonify({"ok": False, "error": "应用正在关闭"}), 503
     data = request.get_json(silent=True) or {}
     file_path = (data.get("path") or "").strip()
     if not file_path:
         return jsonify({"error": "缺少文件路径"}), 400
+    spawn_win = bool(data.get("spawn_window", True))
     try:
-        payload = _queue_open_file(file_path)
+        payload = _queue_open_file(file_path, notify_existing_main=not spawn_win)
+        if spawn_win and _server_url:
+            threading.Thread(target=_spawn_secondary_window, args=(payload,), daemon=True).start()
         return jsonify({
             "ok": True,
             "seq": payload["seq"],
             "target_video_id": payload["target_video_id"],
             "count": len(payload["videos"]),
+            "spawned": spawn_win,
         })
     except FileNotFoundError as exc:
         return jsonify({"error": str(exc)}), 404
@@ -1525,12 +1595,7 @@ def api_open_file_pending():
 def api_toggle_fullscreen():
     data = request.get_json(silent=True) or {}
     win_id = (data.get("win_id") or "").strip()
-    target_win = None
-    if win_id:
-        with _mini_windows_lock:
-            target_win = _mini_windows.get(win_id)
-    if target_win is None:
-        target_win = _main_window
+    target_win = _resolve_window(win_id)
     if target_win is not None:
         res = toggle_window_fullscreen(target_win, mode=str(data.get("action") or "toggle"))
         if res.get("ok"):
@@ -1543,12 +1608,7 @@ def api_window_action():
     data = request.get_json(silent=True) or {}
     action = (data.get("action") or "").strip().lower()
     win_id = (data.get("win_id") or "").strip()
-    target_win = None
-    if win_id:
-        with _mini_windows_lock:
-            target_win = _mini_windows.get(win_id)
-    if target_win is None:
-        target_win = _main_window
+    target_win = _resolve_window(win_id)
     res = perform_window_action(target_win, action, edge=str(data.get("edge") or ""))
     code = int(res.pop("code", 200))
     return jsonify(res), code
@@ -1634,7 +1694,11 @@ def api_mobile_pc_play():
     if not fpath or not os.path.isfile(fpath):
         return jsonify({"error": "视频文件不存在"}), 404
     try:
-        _queue_open_file(fpath)
+        if _main_window is not None:
+            _queue_open_file(fpath, notify_existing_main=True)
+        elif _server_url:
+            payload = _queue_open_file(fpath, notify_existing_main=False)
+            threading.Thread(target=_spawn_secondary_window, args=(payload,), daemon=True).start()
         return jsonify({"ok": True})
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
@@ -1921,26 +1985,34 @@ def _quit_application() -> None:
     global _force_quit_requested, _app_shutting_down, _tray_icon
     _force_quit_requested = True
     _app_shutting_down = True
+    if IS_WINDOWS and _tray_icon is not None:
+        try:
+            _tray_icon.Visible = False
+            _tray_icon.Dispose()
+            _tray_icon = None
+        except Exception:
+            pass
+    with _secondary_windows_lock:
+        secs = list(_secondary_windows.values())
+    for sw in secs:
+        try:
+            sw.destroy()
+        except Exception:
+            pass
+    with _mini_windows_lock:
+        minis = list(_mini_windows.values())
+    for mw in minis:
+        try:
+            mw.destroy()
+        except Exception:
+            pass
     if IS_WINDOWS and _main_window is not None:
         try:
             import webview.platforms.winforms as wf
             from System import Action
             form = wf.BrowserView.instances.get(_main_window.uid)
             if form is not None:
-                def _dispose_and_close():
-                    global _tray_icon
-                    try:
-                        if _tray_icon is not None:
-                            _tray_icon.Visible = False
-                            _tray_icon.Dispose()
-                            _tray_icon = None
-                    except Exception:
-                        pass
-                    try:
-                        form.Close()
-                    except Exception:
-                        pass
-                form.Invoke(Action(_dispose_and_close))
+                form.Invoke(Action(lambda: form.Close()))
                 return
         except Exception:
             pass
@@ -1951,21 +2023,25 @@ def _quit_application() -> None:
             pass
 
 
-def _handle_dropped_paths(paths) -> None:
+def _handle_dropped_paths(paths, target_win_id: str = "main") -> None:
     for p in paths:
         if not p:
             continue
         if os.path.isfile(p):
             ext = os.path.splitext(p)[1].lower()
             if ext in SUBTITLE_EXTENSIONS:
-                host = mpv_registry.get_host("main")
+                host = mpv_registry.get_host(target_win_id or "main")
                 if host and host.load_subtitle(p):
                     _notify_js_toast(f"已加载外挂字幕: {os.path.basename(p)}")
                 else:
                     _notify_js_toast("请先播放视频后再拖入外挂字幕（需桌面版内核）")
                 return
             if ext in VIDEO_EXTENSIONS:
-                _queue_open_file(p)
+                if (target_win_id or "main") == "main" and _main_window is not None:
+                    _queue_open_file(p, notify_existing_main=True)
+                else:
+                    payload = _queue_open_file(p, notify_existing_main=False)
+                    _spawn_secondary_window(payload)
                 return
         elif os.path.isdir(p):
             first_vid = None
@@ -1978,10 +2054,239 @@ def _handle_dropped_paths(paths) -> None:
             except OSError:
                 pass
             if first_vid:
-                _queue_open_file(first_vid)
+                if (target_win_id or "main") == "main" and _main_window is not None:
+                    _queue_open_file(first_vid, notify_existing_main=True)
+                else:
+                    payload = _queue_open_file(first_vid, notify_existing_main=False)
+                    _spawn_secondary_window(payload)
                 return
             _notify_js_toast("该文件夹内暂未检测到视频文件")
             return
+
+
+def _maybe_shutdown_if_no_windows() -> None:
+    global _app_shutting_down, _tray_icon
+    with _main_window_lock:
+        has_main = _main_window is not None
+    with _secondary_windows_lock:
+        has_sec = bool(_secondary_windows)
+    if has_main or has_sec:
+        return
+    _app_shutting_down = True
+    if _running_port:
+        _cleanup_running_port(_running_port)
+    if _tray_icon is not None:
+        try:
+            _tray_icon.Visible = False
+            _tray_icon.Dispose()
+        except Exception:
+            pass
+        _tray_icon = None
+    with _mini_windows_lock:
+        minis = list(_mini_windows.values())
+        _mini_windows.clear()
+    for mw in minis:
+        try:
+            mw.destroy()
+        except Exception:
+            pass
+
+
+def _bind_drop_handler(win_obj, target_win_id: str) -> None:
+    try:
+        from webview.dom import DOMEventHandler
+
+        def _on_drop(e):
+            files = (e or {}).get("dataTransfer", {}).get("files") or []
+            paths = [
+                f.get("pywebviewFullPath")
+                for f in files
+                if isinstance(f, dict) and f.get("pywebviewFullPath")
+            ]
+            if paths:
+                threading.Thread(target=_handle_dropped_paths, args=(paths, target_win_id), daemon=True).start()
+
+        win_obj.dom.document.events.drop += DOMEventHandler(
+            _on_drop, prevent_default=True, stop_propagation=True
+        )
+    except Exception:
+        pass
+
+
+def _load_video_into_mpv_host(host, vid: str) -> None:
+    try:
+        fpath = store.get_video_path(vid)
+        if not fpath or not os.path.isfile(fpath):
+            return
+        prefs = store.get_preferences()
+        start_t = 0.0
+        if prefs.get("resume_playback", False):
+            pos_info = store.get_playback_position(vid)
+            saved_pos = float(pos_info.get("pos", 0.0) or 0.0)
+            saved_dur = float(pos_info.get("duration", 0.0) or 0.0)
+            if saved_pos >= 5.0 and (saved_dur <= 0.0 or saved_pos < saved_dur * 0.95):
+                start_t = saved_pos
+        host.load_file(
+            file_path=fpath,
+            video_id=vid,
+            start_time=start_t,
+            paused=False,
+            speed=float(prefs.get("speed", 1.0) or 1.0),
+            volume=float(prefs.get("volume", 0.9) if prefs.get("volume") is not None else 0.9),
+            muted=bool(prefs.get("muted", False)),
+            loop=prefs.get("play_mode") == "loop",
+            rotation=store.get_video_rotation(vid),
+            stretch=store.get_video_stretch(vid),
+            fit_mode=str(prefs.get("fit_mode") or "contain"),
+            video_scale=float(prefs.get("video_scale", 1.0) or 1.0),
+            denoise_mode=str(prefs.get("denoise_mode") or "off"),
+            color=store.get_video_color(vid),
+            sub_scale=float(prefs.get("sub_scale", 1.0) or 1.0),
+            sub_pos=int(prefs.get("sub_pos", 100) if prefs.get("sub_pos") is not None else 100),
+        )
+    except Exception:
+        pass
+
+
+def _spawn_main_window():
+    global _main_window, _main_window_closed
+    import webview
+
+    with _main_window_lock:
+        if _main_window is not None:
+            _focus_main_window()
+            return _main_window
+        _main_window_closed = False
+        w = webview.create_window(
+            title="视频收纳箱 · 短视频播放器",
+            url=f"{_server_url}/?win_id=main",
+            width=1400,
+            height=880,
+            min_size=(960, 620),
+            frameless=IS_WINDOWS,
+            shadow=IS_WINDOWS,
+            background_color="#0b0d14",
+        )
+        _main_window = w
+
+    w.events.before_show += lambda: _apply_frameless_chrome(w, is_main=True)
+    main_host = (
+        mpv_registry.register_window("main", w, initial_visible=False)
+        if mpv_registry.is_active_backend()
+        else None
+    )
+
+    def _on_main_shown():
+        if IS_WINDOWS:
+            _apply_window_icon(w)
+            _apply_frameless_chrome(w, is_main=True)
+            _win_focus_main(w)
+            if store.get_preferences().get("tray_resident"):
+                _sync_tray_icon(True)
+        elif IS_MACOS:
+            _apply_frameless_chrome(w, is_main=True)
+        if main_host is not None:
+            main_host.attach()
+
+    def _on_main_closing():
+        if (
+            not _force_quit_requested
+            and IS_WINDOWS
+            and bool(store.get_preferences().get("tray_resident", False))
+        ):
+            def _tray_hide_async():
+                try:
+                    if main_host is not None:
+                        main_host.control("stop", {})
+                except Exception:
+                    pass
+                try:
+                    w.evaluate_js("window.__vbOnHideToTray && window.__vbOnHideToTray()")
+                except Exception:
+                    pass
+                _sync_tray_icon(True)
+
+            threading.Thread(target=_tray_hide_async, daemon=True).start()
+            try:
+                w.hide()
+            except Exception:
+                pass
+            return False
+        return None
+
+    def _on_main_closed():
+        global _main_window, _main_window_closed
+        with _main_window_lock:
+            if _main_window is w:
+                _main_window = None
+        _main_window_closed = True
+        mpv_registry.remove_host("main")
+        _maybe_shutdown_if_no_windows()
+
+    w.events.shown += _on_main_shown
+    w.events.loaded += lambda: _bind_drop_handler(w, "main")
+    w.events.closing += _on_main_closing
+    w.events.closed += _on_main_closed
+    return w
+
+
+def _spawn_secondary_window(payload: dict):
+    global _secondary_spawn_count
+    import webview
+
+    seq = int(payload["seq"])
+    win_id = f"ext_{uuid.uuid4().hex[:6]}"
+    target_vid = payload.get("target_video_id") or ""
+    box_name = payload.get("box_name") or "临时文件夹"
+
+    with _secondary_windows_lock:
+        _secondary_spawn_count += 1
+        idx = (_secondary_spawn_count - 1) % 6
+
+    w = webview.create_window(
+        title=f"▶ {box_name} · VideoBox 临时播放",
+        url=f"{_server_url}/?mode=external&ext_seq={seq}&win_id={win_id}",
+        width=1240,
+        height=780,
+        x=90 + idx * 36 if _secondary_spawn_count > 1 else None,
+        y=60 + idx * 30 if _secondary_spawn_count > 1 else None,
+        min_size=(760, 500),
+        frameless=IS_WINDOWS,
+        shadow=IS_WINDOWS,
+        background_color="#000000",
+    )
+    with _secondary_windows_lock:
+        _secondary_windows[win_id] = w
+
+    w.events.before_show += lambda: _apply_frameless_chrome(w, is_main=False)
+    sec_host = (
+        mpv_registry.register_window(win_id, w, initial_visible=bool(target_vid))
+        if mpv_registry.is_active_backend()
+        else None
+    )
+
+    def _on_sec_shown():
+        if IS_WINDOWS:
+            _apply_window_icon(w)
+            _apply_frameless_chrome(w, is_main=False)
+            _win_focus_main(w)
+        elif IS_MACOS:
+            _apply_frameless_chrome(w, is_main=False)
+        if sec_host is not None and sec_host.attach() and target_vid:
+            _load_video_into_mpv_host(sec_host, target_vid)
+
+    def _on_sec_closed():
+        mpv_registry.remove_host(win_id)
+        with _secondary_windows_lock:
+            _secondary_windows.pop(win_id, None)
+        with _open_lock:
+            _open_payloads_by_seq.pop(seq, None)
+        _maybe_shutdown_if_no_windows()
+
+    w.events.shown += _on_sec_shown
+    w.events.loaded += lambda: _bind_drop_handler(w, win_id)
+    w.events.closed += _on_sec_closed
+    return w
 
 
 def _acquire_startup_mutex():
@@ -2006,7 +2311,7 @@ def _release_startup_mutex(handle) -> None:
 
 
 def main() -> None:
-    global _main_window, _server_url, _app_shutting_down, _main_window_closed
+    global _main_window, _server_url, _running_port, _app_shutting_down, _main_window_closed
     parser = argparse.ArgumentParser(description="视频收纳箱 · 短视频播放器")
     parser.add_argument("file_path", nargs="?", default=None, help="要立即播放的本地视频文件路径")
     parser.add_argument("--web", action="store_true", help="仅启动服务并在浏览器中打开")
@@ -2016,17 +2321,19 @@ def main() -> None:
     startup_mutex = _acquire_startup_mutex()
     target_file = (args.file_path or "").strip() or None
     preferred_port = args.port or 18765
-    if target_file and _try_forward_to_running_instance(preferred_port, target_file):
+    if _try_forward_to_running_instance(preferred_port, target_file):
         _release_startup_mutex(startup_mutex)
         return
 
+    init_payload = None
     if target_file:
         try:
-            _queue_open_file(target_file)
+            init_payload = _queue_open_file(target_file, notify_existing_main=False)
         except FileNotFoundError:
-            pass
+            init_payload = None
 
     port = args.port or _find_free_port(18765)
+    _running_port = port
     url = f"http://127.0.0.1:{port}"
     _server_url = url
     _write_running_port(port)
@@ -2034,7 +2341,8 @@ def main() -> None:
 
     if args.web:
         _release_startup_mutex(startup_mutex)
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        open_url = f"{url}/?mode=external&ext_seq={init_payload['seq']}" if init_payload else url
+        threading.Timer(0.6, lambda: webbrowser.open(open_url)).start()
         app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False)
         return
 
@@ -2058,25 +2366,24 @@ def main() -> None:
 
         _set_windows_app_id()
         mpv_registry.enable_desktop_mode()
-        with _open_lock:
-            init_open = dict(_open_payload) if _open_payload else None
-        has_init_video = bool(init_open and init_open.get("target_video_id"))
-        _main_window = webview.create_window(
-            title="视频收纳箱 · 短视频播放器",
-            url=url,
-            width=1400,
-            height=880,
-            min_size=(960, 620),
-            frameless=IS_WINDOWS,
-            shadow=IS_WINDOWS,
-            background_color="#000000" if has_init_video else "#0b0d14",
-        )
-        _main_window.events.before_show += lambda: _apply_frameless_chrome(_main_window, is_main=True)
-        main_host = (
-            mpv_registry.register_window("main", _main_window, initial_visible=has_init_video)
-            if mpv_registry.is_active_backend()
-            else None
-        )
+
+        if init_payload is not None:
+            _spawn_secondary_window(init_payload)
+        else:
+            _spawn_main_window()
+
+        if mpv_registry.is_active_backend():
+            def _bg_cache_gc():
+                _t.sleep(3.5)
+                if _app_shutting_down:
+                    return
+                try:
+                    active_ids = store.list_cached_video_ids()
+                    _media().cleanup_stale_caches(is_desktop_mpv=True, active_video_ids=active_ids)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_bg_cache_gc, daemon=True).start()
 
         # Wait briefly until Flask port is bound before releasing startup lock so rapid clicks forward cleanly
         for _ in range(25):
@@ -2086,138 +2393,6 @@ def main() -> None:
         _release_startup_mutex(startup_mutex)
         startup_mutex = None
 
-        def _on_main_shown():
-            if IS_WINDOWS:
-                _apply_window_icon(_main_window)
-                _apply_frameless_chrome(_main_window, is_main=True)
-                _focus_main_window()
-                if store.get_preferences().get("tray_resident"):
-                    _sync_tray_icon(True)
-            elif IS_MACOS:
-                _apply_frameless_chrome(_main_window, is_main=True)
-
-            if mpv_registry.is_active_backend():
-                def _bg_cache_gc():
-                    _t.sleep(3.5)
-                    if _app_shutting_down or _main_window_closed:
-                        return
-                    try:
-                        active_ids = store.list_cached_video_ids()
-                        _media().cleanup_stale_caches(is_desktop_mpv=True, active_video_ids=active_ids)
-                    except Exception:
-                        pass
-
-                threading.Thread(target=_bg_cache_gc, daemon=True).start()
-
-            if main_host is not None and main_host.attach() and has_init_video:
-                try:
-                    vid = init_open["target_video_id"]
-                    fpath = store.get_video_path(vid)
-                    if fpath and os.path.isfile(fpath):
-                        prefs = store.get_preferences()
-                        start_t = 0.0
-                        if prefs.get("resume_playback", False):
-                            pos_info = store.get_playback_position(vid)
-                            saved_pos = float(pos_info.get("pos", 0.0) or 0.0)
-                            saved_dur = float(pos_info.get("duration", 0.0) or 0.0)
-                            if saved_pos >= 5.0 and (saved_dur <= 0.0 or saved_pos < saved_dur * 0.95):
-                                start_t = saved_pos
-                        main_host.load_file(
-                            file_path=fpath,
-                            video_id=vid,
-                            start_time=start_t,
-                            paused=False,
-                            speed=float(prefs.get("speed", 1.0) or 1.0),
-                            volume=float(prefs.get("volume", 0.9) if prefs.get("volume") is not None else 0.9),
-                            muted=bool(prefs.get("muted", False)),
-                            loop=prefs.get("play_mode") == "loop",
-                            rotation=store.get_video_rotation(vid),
-                            stretch=store.get_video_stretch(vid),
-                            fit_mode=str(prefs.get("fit_mode") or "contain"),
-                            video_scale=float(prefs.get("video_scale", 1.0) or 1.0),
-                            denoise_mode=str(prefs.get("denoise_mode") or "off"),
-                            color=store.get_video_color(vid),
-                            sub_scale=float(prefs.get("sub_scale", 1.0) or 1.0),
-                            sub_pos=int(prefs.get("sub_pos", 100) if prefs.get("sub_pos") is not None else 100),
-                        )
-                except Exception:
-                    pass
-
-        def _on_main_loaded():
-            try:
-                from webview.dom import DOMEventHandler
-
-                def _on_drop(e):
-                    files = (e or {}).get("dataTransfer", {}).get("files") or []
-                    paths = [
-                        f.get("pywebviewFullPath")
-                        for f in files
-                        if isinstance(f, dict) and f.get("pywebviewFullPath")
-                    ]
-                    if paths:
-                        threading.Thread(target=_handle_dropped_paths, args=(paths,), daemon=True).start()
-
-                _main_window.dom.document.events.drop += DOMEventHandler(
-                    _on_drop, prevent_default=True, stop_propagation=True
-                )
-            except Exception:
-                pass
-
-        def _on_main_closing():
-            global _app_shutting_down
-            if (
-                not _force_quit_requested
-                and IS_WINDOWS
-                and bool(store.get_preferences().get("tray_resident", False))
-            ):
-                def _tray_hide_async():
-                    try:
-                        if main_host is not None:
-                            main_host.control("stop", {})
-                    except Exception:
-                        pass
-                    try:
-                        _main_window.evaluate_js("window.__vbOnHideToTray && window.__vbOnHideToTray()")
-                    except Exception:
-                        pass
-                    _sync_tray_icon(True)
-
-                threading.Thread(target=_tray_hide_async, daemon=True).start()
-                try:
-                    _main_window.hide()
-                except Exception:
-                    pass
-                # pywebview Event.set() treats `False` as cancel-close (should_cancel=True)
-                return False
-            _app_shutting_down = True
-            _cleanup_running_port(port)
-            return None
-
-        def _on_main_closed():
-            global _app_shutting_down, _main_window_closed, _tray_icon
-            _app_shutting_down = True
-            _main_window_closed = True
-            _cleanup_running_port(port)
-            if _tray_icon is not None:
-                try:
-                    _tray_icon.Visible = False
-                    _tray_icon.Dispose()
-                except Exception:
-                    pass
-                _tray_icon = None
-            with _mini_windows_lock:
-                minis = list(_mini_windows.values())
-                _mini_windows.clear()
-            for mw in minis:
-                try:
-                    mw.destroy()
-                except Exception:
-                    pass
-
-        _main_window.events.shown += _on_main_shown
-        _main_window.events.loaded += _on_main_loaded
-        _main_window.events.closing += _on_main_closing
-        _main_window.events.closed += _on_main_closed
         ico_path = BASE_DIR / "static" / "videobox.ico"
         start_kwargs = {}
         if IS_WINDOWS and ico_path.exists():

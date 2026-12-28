@@ -4,10 +4,11 @@
 
   function sendWinAction(action, extra = {}) {
     if (!window.__VB_DESKTOP_FRAMELESS__) return Promise.resolve(null);
+    const winId = window.__VB_WIN_ID__ || "main";
     return fetch("/api/window/action", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target: "main", action, ...extra }),
+      body: JSON.stringify({ target: winId === "main" ? "main" : "secondary", win_id: winId, action, ...extra }),
     }).then((r) => r.json()).catch(() => null);
   }
 

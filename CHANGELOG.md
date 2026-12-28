@@ -4,6 +4,17 @@
 
 ---
 
+## [v5.2] 2026-12-28 18:10
+### 重构主/副窗口隔离与多开机制
+- **外部打开 MP4 自动新建独立副窗口，不再覆盖主窗口**（[app.py](file:///G:/secert/VideoBox/app.py)、[vb_window.js](file:///G:/secert/VideoBox/static/js/vb_window.js)）：
+  - 将桌面端窗口拆分为 **主窗口（`main`，完整管理并访问所有收纳箱）** 与 **副窗口（`ext_*`，`mode=external`）**。
+  - 当已开启主窗口查看全部收纳箱时，若从资源管理器双击或右键打开其他 MP4/视频文件，`_try_forward_to_running_instance` 会通知后台派生全新独立的**副窗口**并绑定专属 `win_id` 的 `libmpv` 与窗口句柄（最小化/最大化/全屏/关闭/拖拽/缩放互不干扰），主窗口内容完全不被覆盖。
+  - 若先通过双击 MP4 启动了副窗口，之后再直接打开 VideoBox 主程序（不带文件路径参数），会自动唤醒/新建**主窗口**展示全部收纳箱；关闭副窗口仅释放其自身播放器，不会影响主窗口。
+- **副窗口严格权限隔离**（[index.html](file:///G:/secert/VideoBox/templates/index.html)、[app.css](file:///G:/secert/VideoBox/static/css/app.css)、[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：
+  - 副窗口强制运行在 `html.external-only` 隔离模式：隐藏全部收纳箱、随机刷、全局搜索、收藏夹、最近播放、手机连接及添加收纳箱入口，仅加载并展示当前视频所在文件夹生成的临时收纳箱，无法访问用户的其他已有收纳箱。
+
+---
+
 ## [v5.1] 2026-12-28 09:30
 ### 升级手机伴侣远程控制电脑与下载保存到手机能力
 - **手机端完整远程控制电脑 VideoBox**（[mobile_bridge.py](file:///G:/secert/VideoBox/mobile_bridge.py)、[app.py](file:///G:/secert/VideoBox/app.py)、[mobile.html](file:///G:/secert/VideoBox/templates/mobile.html)、[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)）：

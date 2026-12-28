@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" class="{{ 'desktop-frameless ' if desktop_frameless else '' }}{{ 'native-mpv-playing' if (external_open and native_mpv) else '' }}">
+<html lang="zh-CN" class="{{ 'desktop-frameless ' if desktop_frameless else '' }}{{ 'external-only ' if external_only else '' }}{{ 'native-mpv-playing' if (external_open and native_mpv) else '' }}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -107,14 +107,16 @@
       100% { transform: translateX(220%); }
     }
   </style>
-  <link rel="stylesheet" href="/static/css/app.css?v=5.1" />
+  <link rel="stylesheet" href="/static/css/app.css?v=5.2" />
   <script>
     window.__VB_BOOT_OPEN__ = {{ boot_open|tojson }};
     window.__VB_DESKTOP_FRAMELESS__ = {{ desktop_frameless|tojson }};
+    window.__VB_WIN_ID__ = {{ win_id|tojson }};
+    window.__VB_EXTERNAL_ONLY__ = {{ external_only|tojson }};
   </script>
   <script defer src="/static/vendor/hls.min.js"></script>
-  <script defer src="/static/js/vb_window.js?v=5.1"></script>
-  <script defer src="/static/js/app.js?v=5.1"></script>
+  <script defer src="/static/js/vb_window.js?v=5.2"></script>
+  <script defer src="/static/js/app.js?v=5.2"></script>
 </head>
 <body class="{{ 'native-mpv-playing' if (external_open and native_mpv) else '' }}">
   <!-- Custom Dark Frameless Window Chrome & Resize Borders (Desktop) -->

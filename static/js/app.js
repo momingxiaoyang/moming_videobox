@@ -2,6 +2,8 @@
   "use strict";
 
   const SPEED_LIST = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3];
+  const VB_WIN_ID = window.__VB_WIN_ID__ || "main";
+  const IS_EXTERNAL_WINDOW = Boolean(window.__VB_EXTERNAL_ONLY__);
 
   const state = {
     boxes: [],
@@ -398,9 +400,10 @@
   }
 
   function getVisibleBoxes() {
-    if (state.externalSession && state.tempBox) {
+    if ((IS_EXTERNAL_WINDOW || state.externalSession) && state.tempBox) {
       return [state.tempBox];
     }
+    if (IS_EXTERNAL_WINDOW) return [];
     return state.boxes;
   }
 
@@ -432,11 +435,19 @@
   }
 
   async function ensureLibraryLoaded() {
-    if (state.libraryLoaded) return;
+    if (IS_EXTERNAL_WINDOW || state.libraryLoaded) return;
     await loadInitialState(false);
   }
 
   async function loadInitialState(refresh = false) {
+    if (IS_EXTERNAL_WINDOW) {
+      state.libraryLoaded = true;
+      renderSidebar();
+      if (state.tempBox) {
+        openBoxGrid(state.tempBox.id);
+      }
+      return;
+    }
     if (refresh) {
       state.boxCache = {};
       state.thumbBust = Date.now();
@@ -662,7 +673,7 @@
   function mpvControl(action, extra = {}) {
     return api("/api/mpv/control", {
       method: "POST",
-      body: JSON.stringify({ target: "main", action, ...extra }),
+      body: JSON.stringify({ target: VB_WIN_ID === "main" ? "main" : "secondary", win_id: VB_WIN_ID, action, ...extra }),
     }).catch(() => {});
   }
 
@@ -1165,6 +1176,10 @@
   }
 
   function showView(viewName) {
+    if (IS_EXTERNAL_WINDOW && viewName !== "box-grid" && state.tempBox) {
+      viewName = "box-grid";
+      state.currentBoxId = state.tempBox.id;
+    }
     state.activeView = viewName;
     el.viewOverview.classList.toggle("active", viewName === "overview");
     el.viewBoxGrid.classList.toggle("active", viewName === "box-grid");
@@ -1176,7 +1191,7 @@
       el.viewRecent.classList.toggle("active", viewName === "recent");
     }
     renderSidebar();
-    if (!state.libraryLoaded && viewName !== "box-grid") {
+    if (!IS_EXTERNAL_WINDOW && !state.libraryLoaded && viewName !== "box-grid") {
       ensureLibraryLoaded().catch(() => {});
     }
   }
@@ -2134,7 +2149,7 @@
     if (document.documentElement.classList.contains("is-fullscreen")) {
       toggleFullscreen("exit");
     }
-    if (state.externalSession && state.tempBox) {
+    if ((IS_EXTERNAL_WINDOW || state.externalSession) && state.tempBox) {
       openBoxGrid(state.tempBox.id);
     }
   }
@@ -2333,7 +2348,8 @@
         await api("/api/mpv/load", {
           method: "POST",
           body: JSON.stringify({
-            target: "main",
+            target: VB_WIN_ID === "main" ? "main" : "secondary",
+            win_id: VB_WIN_ID,
             video_id: video.id,
             start_time: startAt,
             paused: false,
@@ -3839,10 +3855,7 @@
     const m = DENOISE_META[mode] ? mode : "off";
     syncDenoiseUI(m);
     if (state.playerOpen && state.nativeMpvActive) {
-      api("/api/mpv/control", {
-        method: "POST",
-        body: JSON.stringify({ target: "main", action: "denoise", mode: m }),
-      }).catch(() => {});
+      mpvControl("denoise", { mode: m });
     }
   }
 
@@ -3920,7 +3933,7 @@
       return;
     }
     try {
-      const info = await api("/api/mpv/tracks?target=main");
+      const info = await api(`/api/mpv/tracks?win_id=${encodeURIComponent(VB_WIN_ID)}`);
       const audios = info.audio || [];
       el.tracksAudioList.innerHTML = audios.length ? "" : `<div class="settings-desc">无可用音轨</div>`;
       audios.forEach((tr) => {
@@ -4228,7 +4241,7 @@
       if (window.__VB_DESKTOP_FRAMELESS__ || state.nativeMpvActive || document.documentElement.classList.contains("is-fullscreen")) {
         const res = await api("/api/window/fullscreen", {
           method: "POST",
-          body: JSON.stringify({ action: "exit" }),
+          body: JSON.stringify({ action: "exit", win_id: VB_WIN_ID }),
         }).catch(() => null);
         if (window.__vbSetWinChromeState) {
           const isMax = res && typeof res.is_maximized === "boolean"
@@ -4243,7 +4256,7 @@
     if (state.nativeMpvActive) {
       const res = await api("/api/window/fullscreen", {
         method: "POST",
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, win_id: VB_WIN_ID }),
       }).catch(() => null);
       if (res && window.__vbSetWinChromeState && typeof res.is_fullscreen === "boolean") {
         window.__vbSetWinChromeState(res.is_maximized, res.is_fullscreen);
@@ -4259,7 +4272,7 @@
     } catch (_) {
       const res = await api("/api/window/fullscreen", {
         method: "POST",
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, win_id: VB_WIN_ID }),
       }).catch(() => null);
       if (res && window.__vbSetWinChromeState && typeof res.is_fullscreen === "boolean") {
         window.__vbSetWinChromeState(res.is_maximized, res.is_fullscreen);
@@ -5237,11 +5250,20 @@
       } catch (err) { toast(err.message); }
     };
   }
-  setTimeout(refreshMobileHubStatus, 900);
+  if (!IS_EXTERNAL_WINDOW) {
+    setTimeout(refreshMobileHubStatus, 900);
+  } else {
+    const hdrLabel = el.navBoxesHeader && el.navBoxesHeader.querySelector("span");
+    if (hdrLabel) hdrLabel.textContent = "当前临时文件夹";
+  }
 
-  // Boot: if opened directly with a video file, start player with lightweight /api/player-config (skipping 71-box scan)
+  // Boot: secondary external-file windows stay strictly isolated to bootOpen.tempBox; main window loads full library
   const bootOpen = window.__VB_BOOT_OPEN__;
-  if (bootOpen && Array.isArray(bootOpen.videos) && bootOpen.videos.length) {
+  if (IS_EXTERNAL_WINDOW && bootOpen && Array.isArray(bootOpen.videos) && bootOpen.videos.length) {
+    _applyOpenFilePayload(bootOpen);
+    dismissSplash(true);
+    loadPlayerConfig().catch(() => {});
+  } else if (bootOpen && Array.isArray(bootOpen.videos) && bootOpen.videos.length) {
     _applyOpenFilePayload(bootOpen);
     dismissSplash(true);
     loadPlayerConfig().catch(() => {});
@@ -5256,7 +5278,9 @@
       dismissSplash(Boolean(openedExternal));
     });
   }
-  setInterval(checkPendingOpenFile, 1800);
+  if (!IS_EXTERNAL_WINDOW) {
+    setInterval(checkPendingOpenFile, 1800);
+  }
   setInterval(() => {
     if (state.playerOpen && state.currentVideo && !isPlayerPaused()) {
       const now = performance.now();
@@ -5273,7 +5297,7 @@
     try {
       navigator.sendBeacon(
         "/api/media/release",
-        new Blob([JSON.stringify({ all: true })], { type: "application/json" })
+        new Blob([JSON.stringify({ win_id: VB_WIN_ID })], { type: "application/json" })
       );
     } catch (_) {}
   });

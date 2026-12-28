@@ -3199,3 +3199,19 @@ body.native-mpv-playing .player-controls-bar {
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.08);
 }
+
+/* Secondary External File Window: strictly isolated to current temporary folder */
+html.external-only #nav-overview,
+html.external-only .nav-random-row,
+html.external-only #nav-global-search,
+html.external-only #nav-favorites,
+html.external-only #nav-recent,
+html.external-only .sidebar-global-search,
+html.external-only #btn-refresh-all,
+html.external-only #btn-open-mobile-hub,
+html.external-only #btn-add-box,
+html.external-only #btn-batch-add,
+html.external-only #btn-grid-back,
+html.external-only #drawer-boxes-tabs {
+  display: none !important;
+}
