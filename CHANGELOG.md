@@ -4,6 +4,17 @@
 
 ---
 
+## [v5.5] 2026-12-28 21:30
+### iOS 控制中心媒体卡片、画中画悬浮与后台播放 / 共享音频适配
+- **接入完整 `MediaSession` 媒体会话**（[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)）：
+  - 播放视频时自动向 iOS 控制中心与锁屏「正在播放」卡片写入视频标题、所属收纳箱名称、绝对路径缩略图封面及实时播放进度条（`MediaMetadata` + `setPositionState`）。
+  - 完整注册控制中心按钮事件：`play` / `pause` / `seekbackward`（快退 10 秒）/ `seekforward`（快进 10 秒）/ `seekto`（拖动控制中心进度条）/ `previoustrack` / `nexttrack`，解决原先控制中心卡片空白无标题、无法后台点播恢复的问题。
+- **AirPlay / 音频共享与画中画 / 原生全屏后台续播**（[mobile.html](file:///G:/secert/VideoBox/templates/mobile.html)、[mobile.css](file:///G:/secert/VideoBox/static/css/mobile.css)、[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)）：
+  - 为移动播放器 `<video>` 启用 `x-webkit-airplay="allow"`，支持控制中心隔空播放（AirPlay）与多人共享音频。
+  - 在播放器顶部新增 **`🖼 画中画`**（优先调用 Safari `webkitSetPresentationMode('picture-in-picture')` 并兼容标准 PiP）与 **`⛶ 原生`**（调用 `webkitEnterFullscreen()`）按钮，支持返回手机桌面小窗续播或锁屏后在控制中心恢复后台音频。
+
+---
+
 ## [v5.4] 2026-12-28 21:00
 ### 手机伴侣 Wi-Fi / 热点极速加载优化
 - **HTTP/1.1 长连接复用 & Windows 移动热点识别**（[mobile_bridge.py](file:///G:/secert/VideoBox/mobile_bridge.py)）：

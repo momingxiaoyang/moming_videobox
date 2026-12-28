@@ -133,6 +133,8 @@
     pCmtCnt: $("m-p-cmt-cnt"),
     pSave: $("m-p-save"),
     pCast: $("m-p-cast"),
+    pPip: $("m-p-pip"),
+    pNativeFs: $("m-p-nativefs"),
     pRotate: $("m-p-rotate"),
     pFit: $("m-p-fit"),
     pFitTxt: $("m-p-fit-txt"),
@@ -892,6 +894,7 @@
     const token = ++state.loadToken;
     el.pTitle.textContent = v.name || "视频";
     state.watchSession = { videoId: v.id, totalSec: 0, lastTickAt: 0, pendingDelta: 0, countedPlay: false };
+    syncMediaSessionMeta(v);
     el.pSub.textContent = `${state.index + 1} / ${state.queue.length}${state.randomMode ? " · 🎲 随机刷" : ""}`;
     el.pCur.textContent = "00:00";
     el.pDur.textContent = fmtTime(v.duration || 0);
@@ -963,15 +966,197 @@
     }).catch(() => {});
   }
 
+  // ---- iOS MediaSession, PiP & Background Playback ----
+  let _mediaHandlersBound = false;
+  let _lastPosSyncAt = 0;
+
+  function resolveAbsUrl(relUrl) {
+    try {
+      return new URL(relUrl, window.location.origin).href;
+    } catch {
+      return relUrl;
+    }
+  }
+
+  function isInPip() {
+    try {
+      if (document.pictureInPictureElement === el.video) return true;
+      if (typeof el.video.webkitPresentationMode === "string") {
+        return el.video.webkitPresentationMode === "picture-in-picture";
+      }
+    } catch {}
+    return false;
+  }
+
+  function syncPipButton() {
+    if (!el.pPip) return;
+    const supported =
+      (typeof el.video.webkitSupportsPresentationMode === "function" &&
+        el.video.webkitSupportsPresentationMode("picture-in-picture")) ||
+      Boolean(document.pictureInPictureEnabled && typeof el.video.requestPictureInPicture === "function");
+    el.pPip.classList.toggle("active", isInPip());
+    el.pPip.title = supported ? "画中画悬浮/后台继续播放" : "开始播放后可点击开启画中画";
+  }
+
+  async function togglePip() {
+    try {
+      if (
+        typeof el.video.webkitSupportsPresentationMode === "function" &&
+        el.video.webkitSupportsPresentationMode("picture-in-picture")
+      ) {
+        const next = el.video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+        el.video.webkitSetPresentationMode(next);
+        syncPipButton();
+        return;
+      }
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        syncPipButton();
+        return;
+      }
+      if (document.pictureInPictureEnabled && typeof el.video.requestPictureInPicture === "function") {
+        if (el.video.readyState < 1) {
+          toast("视频加载中，请稍候再点画中画");
+          return;
+        }
+        await el.video.requestPictureInPicture();
+        syncPipButton();
+        return;
+      }
+      toast("当前模式暂不支持画中画，请点「⛶ 原生」后上滑回桌面");
+    } catch {
+      toast("开启画中画失败，可尝试点「⛶ 原生」播放");
+    }
+  }
+
+  function enterNativeFullscreen() {
+    try {
+      if (typeof el.video.webkitEnterFullscreen === "function") {
+        el.video.webkitEnterFullscreen();
+        return;
+      }
+      if (typeof el.video.requestFullscreen === "function") {
+        el.video.requestFullscreen().catch(() => {});
+        return;
+      }
+      toast("当前浏览器不支持原生全屏");
+    } catch {
+      toast("进入原生播放器失败");
+    }
+  }
+
+  function syncMediaSessionPlayback() {
+    if (!("mediaSession" in navigator)) return;
+    try {
+      if (el.playerOverlay.classList.contains("hidden")) {
+        navigator.mediaSession.playbackState = "none";
+      } else {
+        navigator.mediaSession.playbackState = el.video.paused ? "paused" : "playing";
+      }
+    } catch {}
+  }
+
+  function syncMediaSessionPosition(force = false) {
+    if (!("mediaSession" in navigator) || typeof navigator.mediaSession.setPositionState !== "function") return;
+    const now = performance.now();
+    if (!force && now - _lastPosSyncAt < 900) return;
+    const dur = el.video.duration;
+    const cur = el.video.currentTime || 0;
+    if (!Number.isFinite(dur) || dur <= 0) return;
+    _lastPosSyncAt = now;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: dur,
+        playbackRate: el.video.playbackRate || 1.0,
+        position: Math.min(Math.max(0, cur), dur),
+      });
+    } catch {}
+  }
+
+  function bindMediaSessionHandlers() {
+    if (_mediaHandlersBound || !("mediaSession" in navigator)) return;
+    _mediaHandlersBound = true;
+    const ms = navigator.mediaSession;
+    const safeHandle = (action, fn) => {
+      try { ms.setActionHandler(action, fn); } catch {}
+    };
+    safeHandle("play", () => {
+      el.video.play().catch(() => {});
+      syncMediaSessionPlayback();
+    });
+    safeHandle("pause", () => {
+      el.video.pause();
+      syncMediaSessionPlayback();
+    });
+    safeHandle("stop", () => {
+      el.video.pause();
+      syncMediaSessionPlayback();
+    });
+    safeHandle("seekbackward", (details) => {
+      const step = (details && details.seekOffset) || 10;
+      el.video.currentTime = Math.max(0, (el.video.currentTime || 0) - step);
+      syncMediaSessionPosition(true);
+    });
+    safeHandle("seekforward", (details) => {
+      const step = (details && details.seekOffset) || 10;
+      const dur = Number.isFinite(el.video.duration) ? el.video.duration : Infinity;
+      el.video.currentTime = Math.min(dur, (el.video.currentTime || 0) + step);
+      syncMediaSessionPosition(true);
+    });
+    safeHandle("seekto", (details) => {
+      if (details && typeof details.seekTime === "number") {
+        if (details.fastSeek && typeof el.video.fastSeek === "function") {
+          el.video.fastSeek(details.seekTime);
+        } else {
+          el.video.currentTime = details.seekTime;
+        }
+        syncMediaSessionPosition(true);
+      }
+    });
+    safeHandle("previoustrack", () => {
+      if (state.queue.length > 1) stepVideo(-1);
+      else el.video.currentTime = 0;
+    });
+    safeHandle("nexttrack", () => {
+      if (state.queue.length > 1) stepVideo(1);
+    });
+  }
+
+  function syncMediaSessionMeta(v) {
+    if (!("mediaSession" in navigator) || !v) return;
+    bindMediaSessionHandlers();
+    const box = state.boxes.find((b) => b.id === v.box_id);
+    const artUrl = resolveAbsUrl(thumbSrc(v));
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: v.name || "VideoBox 视频",
+        artist: (box && box.name) || "VideoBox 手机伴侣",
+        album: "VideoBox",
+        artwork: [{ src: artUrl }],
+      });
+    } catch {}
+    syncMediaSessionPlayback();
+  }
+
   function closePlayer() {
     flushMobileWatch(false);
     state.loadToken++;
     destroyHls();
+    try {
+      if (typeof el.video.webkitSetPresentationMode === "function" &&
+          el.video.webkitPresentationMode === "picture-in-picture") {
+        el.video.webkitSetPresentationMode("inline");
+      } else if (document.pictureInPictureElement === el.video) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+    } catch {}
     el.video.pause();
     el.video.removeAttribute("src");
     el.video.load();
     el.cmtSheet.classList.add("hidden");
     el.playerOverlay.classList.add("hidden");
+    syncPipButton();
+    syncMediaSessionPlayback();
     if (state.tab === "random") switchTab("boxes");
   }
 
@@ -997,16 +1182,44 @@
     playIndex(nextIdx);
   }
 
-  el.video.addEventListener("canplay", () => el.loadingPill.classList.add("hidden"));
+  el.video.addEventListener("canplay", () => {
+    el.loadingPill.classList.add("hidden");
+    syncPipButton();
+  });
+  el.video.addEventListener("loadedmetadata", () => {
+    syncPipButton();
+    syncMediaSessionPosition(true);
+  });
   el.video.addEventListener("waiting", () => el.loadingPill.classList.remove("hidden"));
   el.video.addEventListener("playing", () => {
     el.loadingPill.classList.add("hidden");
     el.playInd.classList.add("hidden");
     if (state.watchSession) state.watchSession.lastTickAt = performance.now();
+    syncPipButton();
+    syncMediaSessionPlayback();
+    syncMediaSessionPosition(true);
   });
   el.video.addEventListener("pause", () => {
     flushMobileWatch(false);
     if (!el.playerOverlay.classList.contains("hidden")) el.playInd.classList.remove("hidden");
+    syncMediaSessionPlayback();
+    syncMediaSessionPosition(true);
+  });
+  el.video.addEventListener("ratechange", () => syncMediaSessionPosition(true));
+  el.video.addEventListener("webkitpresentationmodechanged", () => {
+    syncPipButton();
+    syncMediaSessionPlayback();
+  });
+  el.video.addEventListener("enterpictureinpicture", syncPipButton);
+  el.video.addEventListener("leavepictureinpicture", () => {
+    syncPipButton();
+    syncMediaSessionPlayback();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && !el.playerOverlay.classList.contains("hidden")) {
+      syncMediaSessionPlayback();
+      syncMediaSessionPosition(true);
+    }
   });
   el.video.addEventListener("timeupdate", () => {
     const now = performance.now();
@@ -1022,13 +1235,18 @@
         flushMobileWatch(false);
       }
     }
+    syncMediaSessionPosition(false);
     if (state.seekDragging) return;
     const dur = el.video.duration || 0;
     const cur = el.video.currentTime || 0;
     el.pCur.textContent = fmtTime(cur);
     if (dur > 0) { el.pDur.textContent = fmtTime(dur); el.pSeek.value = Math.round((cur / dur) * 1000); }
   });
-  el.video.addEventListener("ended", () => { flushMobileWatch(true); if (prefs.playMode === "sequence") stepVideo(1); });
+  el.video.addEventListener("ended", () => {
+    flushMobileWatch(true);
+    syncMediaSessionPlayback();
+    if (prefs.playMode === "sequence") stepVideo(1);
+  });
 
   el.pSeek.addEventListener("input", () => {
     state.seekDragging = true;
@@ -1081,6 +1299,8 @@
   });
 
   el.pClose.onclick = closePlayer;
+  if (el.pPip) el.pPip.onclick = togglePip;
+  if (el.pNativeFs) el.pNativeFs.onclick = enterNativeFullscreen;
   el.pPrev.onclick = () => stepVideo(-1);
   el.pNext.onclick = () => stepVideo(1);
   el.pModeBadge.onclick = () => { if (state.currentInfo) attachSource(state.currentInfo, !state.usingHls, ++state.loadToken); };

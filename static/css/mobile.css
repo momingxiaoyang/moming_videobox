@@ -517,6 +517,25 @@ html, body {
   text-overflow: ellipsis;
 }
 .m-p-sub { font-size: 11px; color: rgba(255,255,255,0.7); }
+.m-p-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.m-p-topbtn-sm {
+  border: 1px solid rgba(255,255,255,0.22);
+  background: rgba(0,0,0,0.48);
+  color: #fff;
+  border-radius: 8px;
+  padding: 5px 7px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.m-p-topbtn-sm.active {
+  border-color: var(--accent);
+  background: rgba(254, 44, 85, 0.35);
+}
 .m-p-mode-badge {
   border: 1px solid rgba(255,255,255,0.22);
   background: rgba(254, 44, 85, 0.3);

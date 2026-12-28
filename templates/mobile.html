@@ -11,14 +11,14 @@
   <link rel="icon" href="/static/videobox.png" type="image/png" />
   <link rel="apple-touch-icon" href="/static/videobox.png" />
   <title>VideoBox · 手机伴侣</title>
-  <link rel="stylesheet" href="/static/css/mobile.css?v=5.4" />
+  <link rel="stylesheet" href="/static/css/mobile.css?v=5.5" />
   <script>
     window.__VB_MOBILE_AUTH__ = {{ authenticated|tojson }};
     window.__VB_MOBILE_INTERACT__ = {{ allow_interact|tojson }};
     window.__VB_MOBILE_MANAGE__ = {{ allow_manage|tojson }};
     window.__VB_MOBILE_FILE_WRITE__ = {{ allow_file_write|tojson }};
   </script>
-  <script defer src="/static/js/mobile.js?v=5.4"></script>
+  <script defer src="/static/js/mobile.js?v=5.5"></script>
 </head>
 <body>
   <!-- Auth Lock Screen -->
@@ -146,6 +146,12 @@
             </div>
             <input id="m-set-cover" type="checkbox" class="m-switch" />
           </label>
+          <div class="m-setting-row">
+            <div>
+              <div class="m-setting-label">iPhone 后台播放 / 控制中心 / 共享音频</div>
+              <div class="m-setting-desc">播放时已自动接入 iOS 媒体控制中心；返回桌面或锁屏继续播放，请点击播放器顶部「画中画」或「原生」，或在控制中心卡片点 ▶ 继续后台音频与隔空播放。</div>
+            </div>
+          </div>
         </div>
 
         <div class="m-card">
@@ -257,7 +263,7 @@
   <!-- Fullscreen Mobile Touch Player -->
   <div id="m-player-overlay" class="m-player-overlay hidden">
     <div id="m-stage" class="m-stage">
-      <video id="m-video" playsinline webkit-playsinline autoplay preload="auto"></video>
+      <video id="m-video" playsinline webkit-playsinline x-webkit-airplay="allow" autoplay preload="auto"></video>
       <div id="m-play-indicator" class="m-play-indicator hidden">▶</div>
       <div id="m-loading-pill" class="m-loading-pill hidden">加载/转码中...</div>
       <div id="m-heart-burst" class="m-heart-burst hidden">❤️</div>
@@ -269,7 +275,11 @@
           <div id="m-p-title" class="m-p-title">视频标题</div>
           <div id="m-p-sub" class="m-p-sub">1 / 1</div>
         </div>
-        <button id="m-p-mode-badge" class="m-p-mode-badge" title="点击切换原画/转码">原画</button>
+        <div class="m-p-top-actions">
+          <button id="m-p-pip" class="m-p-topbtn-sm" title="画中画悬浮/后台继续播放">🖼 画中画</button>
+          <button id="m-p-nativefs" class="m-p-topbtn-sm" title="原生播放器（支持上滑回桌面自动画中画/音频共享）">⛶ 原生</button>
+          <button id="m-p-mode-badge" class="m-p-mode-badge" title="点击切换原画/转码">原画</button>
+        </div>
       </div>
 
       <!-- Right Action Rail -->
