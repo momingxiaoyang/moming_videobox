@@ -4,6 +4,18 @@
 
 ---
 
+## [v5.1] 2026-12-28 09:30
+### 升级手机伴侣远程控制电脑与下载保存到手机能力
+- **手机端完整远程控制电脑 VideoBox**（[mobile_bridge.py](file:///G:/secert/VideoBox/mobile_bridge.py)、[app.py](file:///G:/secert/VideoBox/app.py)、[mobile.html](file:///G:/secert/VideoBox/templates/mobile.html)、[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)）：
+  - 新增**电脑磁盘与文件夹浏览器**（`GET /api/mobile/fs/list`）：手机端可直接浏览电脑盘符与各级目录，一键「添加当前文件夹为收纳箱」或「批量扫描导入子文件夹」，并支持一键**深度刷新**（自动发现父目录新增的视频文件夹）。
+  - 支持手机端管理已有收纳箱（单个刷新、置顶/取消置顶、加入/移出随机刷、重命名、上/下调整排序、移出收纳箱），所有操作自动同步刷新电脑端桌面窗口列表；播放页新增「📺 投电脑」按钮可直接推送视频到电脑端播放。
+  - 在电脑端「手机连接中心」提供细粒度权限开关：`allow_interact`、`allow_manage` 与 `allow_file_write`。
+- **手机端下载保存视频（iOS / 安卓直存与 MP4 兼容转码导出）**（[app.py](file:///G:/secert/VideoBox/app.py)、[media.py](file:///G:/secert/VideoBox/media.py)）：
+  - 新增 `/api/video/<video_id>/download` 下载接口（RFC 5987 中文文件名支持，支持高速直下原视频文件），并新增 `export_mobile_mp4()` 支持将 MKV/WebM/AVI 等格式通过 PyAV 转为 iPhone 相册可直接存储的 `H.264 + AAC (+faststart)` `.mp4` 文件。
+  - 手机视频网格卡片与全屏播放页新增「⬇ 保存」弹窗，提供原画直接下载与 MP4 转码下载入口及 iOS/Android 保存引导。
+
+---
+
 ## [v5.0] 2026-12-28 09:15
 ### 新增手机伴侣端（iOS / 安卓 · Wi-Fi 局域网与 USB 有线直连 + PWA）
 - **新增电脑端「📱 手机访问 (Wi-Fi / USB)」连接中心**（[mobile_bridge.py](file:///G:/secert/VideoBox/mobile_bridge.py)、[app.py](file:///G:/secert/VideoBox/app.py)、[index.html](file:///G:/secert/VideoBox/templates/index.html)）：

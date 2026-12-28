@@ -6,8 +6,8 @@
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
   const prefs = {
-    streamMode: localStorage.getItem("vbm_stream") || "auto", // auto | hls | raw
-    playMode: localStorage.getItem("vbm_playmode") || "loop", // loop | sequence
+    streamMode: localStorage.getItem("vbm_stream") || "auto",
+    playMode: localStorage.getItem("vbm_playmode") || "loop",
     coverMode: localStorage.getItem("vbm_cover") === "1",
     speed: 1.0,
     fitMode: "contain",
@@ -16,8 +16,10 @@
   const state = {
     authenticated: Boolean(window.__VB_MOBILE_AUTH__),
     allowInteract: Boolean(window.__VB_MOBILE_INTERACT__),
-    tab: "boxes", // boxes | random | library | settings
-    viewMode: "boxes", // boxes | box_detail | search | favorites | recent
+    allowManage: Boolean(window.__VB_MOBILE_MANAGE__),
+    allowFileWrite: Boolean(window.__VB_MOBILE_FILE_WRITE__),
+    tab: "boxes",
+    viewMode: "boxes",
     boxes: [],
     currentBox: null,
     videosRaw: [],
@@ -33,8 +35,12 @@
     usingHls: false,
     rotations: {},
     deferredPrompt: null,
-    hudHidden: false,
     seekDragging: false,
+    fsCurrentPath: "",
+    fsParentPath: "",
+    actionBox: null,
+    batchParent: "",
+    batchFolders: [],
   };
 
   const el = {
@@ -54,6 +60,9 @@
     searchInput: $("m-search-input"),
     searchClear: $("m-search-clear"),
     pageBoxes: $("m-page-boxes"),
+    pcCtrlBar: $("m-pc-ctrl-bar"),
+    btnAddBox: $("m-btn-add-box"),
+    btnDeepRefresh: $("m-btn-deep-refresh"),
     pageVideos: $("m-page-videos"),
     pageSettings: $("m-page-settings"),
     boxGrid: $("m-box-grid"),
@@ -72,7 +81,39 @@
     setCover: $("m-set-cover"),
     installHint: $("m-install-hint"),
     btnPwaInstall: $("m-btn-pwa-install"),
+    secDesc: $("m-sec-desc"),
     btnLogout: $("m-btn-logout"),
+    fsModal: $("m-fs-modal"),
+    fsClose: $("m-fs-close"),
+    fsUp: $("m-fs-up"),
+    fsPathBar: $("m-fs-path-bar"),
+    fsList: $("m-fs-list"),
+    fsFooter: $("m-fs-footer"),
+    fsStats: $("m-fs-stats"),
+    fsSub: $("m-fs-sub"),
+    fsAddCur: $("m-fs-add-cur"),
+    fsBatchScan: $("m-fs-batch-scan"),
+    batchSheet: $("m-batch-sheet"),
+    batchClose: $("m-batch-close"),
+    batchList: $("m-batch-list"),
+    batchConfirm: $("m-batch-confirm"),
+    baBackdrop: $("m-box-actions-backdrop"),
+    baTitle: $("m-ba-title"),
+    baClose: $("m-ba-close"),
+    baRefresh: $("m-ba-refresh"),
+    baPin: $("m-ba-pin"),
+    baRandom: $("m-ba-random"),
+    baRename: $("m-ba-rename"),
+    baUp: $("m-ba-up"),
+    baDown: $("m-ba-down"),
+    baDelete: $("m-ba-delete"),
+    saveBackdrop: $("m-save-backdrop"),
+    saveClose: $("m-save-close"),
+    saveName: $("m-save-name"),
+    saveMeta: $("m-save-meta"),
+    saveRawLink: $("m-save-raw-link"),
+    saveMp4Link: $("m-save-mp4-link"),
+    saveTip: $("m-save-tip"),
     playerOverlay: $("m-player-overlay"),
     stage: $("m-stage"),
     video: $("m-video"),
@@ -88,6 +129,8 @@
     pLikeCnt: $("m-p-like-cnt"),
     pComment: $("m-p-comment"),
     pCmtCnt: $("m-p-cmt-cnt"),
+    pSave: $("m-p-save"),
+    pCast: $("m-p-cast"),
     pRotate: $("m-p-rotate"),
     pFit: $("m-p-fit"),
     pFitTxt: $("m-p-fit-txt"),
@@ -112,20 +155,24 @@
     el.toast.textContent = msg;
     el.toast.classList.remove("hidden");
     clearTimeout(_toastTimer);
-    _toastTimer = setTimeout(() => el.toast.classList.add("hidden"), 2200);
+    _toastTimer = setTimeout(() => el.toast.classList.add("hidden"), 2400);
   }
 
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(sec || 0));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
   }
 
   function fmtSize(bytes) {
     if (!bytes) return "0 MB";
     if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
     return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
+  }
+
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
   }
 
   async function api(url, opts = {}) {
@@ -143,6 +190,16 @@
     return data;
   }
 
+  function applyPermissionUi() {
+    el.pcCtrlBar.classList.toggle("hidden", !state.allowManage);
+    el.pCast.classList.toggle("hidden", !state.allowManage);
+    const parts = [];
+    parts.push("下载保存视频到手机：✅ 已开启");
+    parts.push(`收藏/点赞/评论：${state.allowInteract ? "✅ 已开启" : "🔒 仅浏览"}`);
+    parts.push(`远程控制电脑收纳箱：${state.allowManage ? "✅ 已开启" : "🔒 未开启"}`);
+    el.secDesc.innerHTML = parts.join("<br/>");
+  }
+
   function showAuthScreen() {
     state.authenticated = false;
     closePlayer();
@@ -153,8 +210,7 @@
   // ---- Auth Keypad ----
   function syncPinDots() {
     const val = el.pinInput.value || "";
-    const dots = el.pinDots.querySelectorAll("span");
-    dots.forEach((d, i) => d.classList.toggle("filled", i < val.length));
+    el.pinDots.querySelectorAll("span").forEach((d, i) => d.classList.toggle("filled", i < val.length));
   }
 
   async function submitPin() {
@@ -172,8 +228,11 @@
       });
       state.authenticated = true;
       state.allowInteract = Boolean(res.allow_interact);
+      state.allowManage = Boolean(res.allow_manage);
+      state.allowFileWrite = Boolean(res.allow_file_write);
       el.authScreen.classList.add("hidden");
       el.app.classList.remove("hidden");
+      applyPermissionUi();
       await loadInitialState();
     } catch (err) {
       el.authErr.textContent = err.message;
@@ -236,22 +295,26 @@
           thumbsHtml += `<div class="m-thumb-ph">🎬</div>`;
         }
       }
+      const badges = `${box.pinned ? '<span class="m-box-badge">📌</span>' : ""}${box.in_random !== false ? '<span class="m-box-badge">🎲</span>' : ""}`;
       card.innerHTML = `
+        <div class="m-box-badges">${badges}</div>
+        ${state.allowManage ? '<button class="m-box-more" title="管理收纳箱">⋯</button>' : ""}
         <div class="m-box-thumbs">${thumbsHtml}</div>
         <div class="m-box-info">
           <div class="m-box-name">${escapeHtml(box.name)}</div>
           <div class="m-box-meta">${box.video_count || 0} 个 · ${fmtSize(box.total_size)}</div>
         </div>
       `;
+      const moreBtn = card.querySelector(".m-box-more");
+      if (moreBtn) {
+        moreBtn.onclick = (e) => {
+          e.stopPropagation();
+          openBoxActions(box);
+        };
+      }
       card.onclick = () => openBox(box);
       el.boxGrid.appendChild(card);
     });
-  }
-
-  function escapeHtml(s) {
-    return String(s || "").replace(/[&<>"']/g, (c) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    }[c]));
   }
 
   function setPage(mode) {
@@ -273,15 +336,10 @@
   function switchTab(tab) {
     state.tab = tab;
     document.querySelectorAll(".m-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-    if (tab === "boxes") {
-      setPage("boxes");
-    } else if (tab === "random") {
-      startRandomFeed();
-    } else if (tab === "library") {
-      loadFavorites();
-    } else if (tab === "settings") {
-      setPage("settings");
-    }
+    if (tab === "boxes") setPage("boxes");
+    else if (tab === "random") startRandomFeed();
+    else if (tab === "library") loadFavorites();
+    else if (tab === "settings") setPage("settings");
   }
 
   document.querySelectorAll(".m-tab").forEach((btn) => {
@@ -314,10 +372,15 @@
       card.innerHTML = `
         <div class="m-vcard-poster">
           <img loading="lazy" src="${thumbSrc(v)}" alt="" />
+          <button class="m-vcard-save" title="保存到手机">⬇</button>
           ${likes}${dur}
         </div>
         <div class="m-vcard-title">${escapeHtml(v.name)}</div>
       `;
+      card.querySelector(".m-vcard-save").onclick = (e) => {
+        e.stopPropagation();
+        openSaveSheet(v);
+      };
       card.onclick = () => openPlayer(state.videosSorted, idx, false);
       el.videoGrid.appendChild(card);
     });
@@ -363,9 +426,7 @@
       const res = await api("/api/favorites");
       state.videosRaw = res.videos || [];
       renderVideos(state.videosRaw);
-    } catch (err) {
-      toast(err.message);
-    }
+    } catch (err) { toast(err.message); }
   }
 
   async function loadRecent() {
@@ -376,9 +437,7 @@
       const res = await api("/api/recent");
       state.videosRaw = res.videos || [];
       renderVideos(state.videosRaw);
-    } catch (err) {
-      toast(err.message);
-    }
+    } catch (err) { toast(err.message); }
   }
 
   async function startRandomFeed() {
@@ -390,8 +449,7 @@
         switchTab("boxes");
         return;
       }
-      const startIdx = Math.floor(Math.random() * list.length);
-      openPlayer(list, startIdx, true);
+      openPlayer(list, Math.floor(Math.random() * list.length), true);
     } catch (err) {
       toast(err.message);
       switchTab("boxes");
@@ -426,25 +484,205 @@
     _searchTimer = setTimeout(() => doGlobalSearch(el.searchInput.value), 260);
   });
   el.searchInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      clearTimeout(_searchTimer);
-      doGlobalSearch(el.searchInput.value);
-    }
+    if (e.key === "Enter") { clearTimeout(_searchTimer); doGlobalSearch(el.searchInput.value); }
   });
-  el.searchClear.onclick = () => {
-    el.searchInput.value = "";
-    doGlobalSearch("");
+  el.searchClear.onclick = () => { el.searchInput.value = ""; doGlobalSearch(""); };
+
+  // ---- PC Control: Folder Picker, Batch Import, Deep Refresh & Box Actions ----
+  async function loadPcDir(pathStr = "") {
+    el.fsList.innerHTML = `<div class="m-empty">正在读取电脑目录...</div>`;
+    try {
+      const res = await api(`/api/mobile/fs/list?path=${encodeURIComponent(pathStr)}`);
+      state.fsCurrentPath = res.current_path || "";
+      state.fsParentPath = res.parent_path || "";
+      el.fsPathBar.textContent = state.fsCurrentPath || "电脑磁盘与快捷目录";
+      el.fsUp.disabled = !state.fsCurrentPath;
+      el.fsFooter.classList.toggle("hidden", !state.fsCurrentPath);
+      el.fsStats.textContent = `当前目录：${res.direct_video_count || 0} 个视频，${(res.dirs || []).length} 个子文件夹`;
+
+      el.fsList.innerHTML = "";
+      if (!res.dirs || !res.dirs.length) {
+        el.fsList.innerHTML = `<div class="m-empty">此目录下无子文件夹</div>`;
+        return;
+      }
+      res.dirs.forEach((d) => {
+        const btn = document.createElement("button");
+        btn.className = "m-fs-item";
+        btn.textContent = d.kind === "dir" ? `📁 ${d.name}` : d.name;
+        btn.onclick = () => loadPcDir(d.path);
+        el.fsList.appendChild(btn);
+      });
+    } catch (err) {
+      el.fsList.innerHTML = `<div class="m-empty">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  el.btnAddBox.onclick = () => {
+    el.fsModal.classList.remove("hidden");
+    loadPcDir("");
   };
+  el.fsClose.onclick = () => el.fsModal.classList.add("hidden");
+  el.fsUp.onclick = () => loadPcDir(state.fsParentPath || "");
+  el.fsAddCur.onclick = async () => {
+    if (!state.fsCurrentPath) return;
+    try {
+      const res = await api("/api/boxes", {
+        method: "POST",
+        body: JSON.stringify({ path: state.fsCurrentPath, include_subfolders: el.fsSub.checked }),
+      });
+      toast(`已添加收纳箱: ${res.box.name}`);
+      el.fsModal.classList.add("hidden");
+      await loadInitialState(false);
+    } catch (err) { toast(err.message); }
+  };
+  el.fsBatchScan.onclick = async () => {
+    if (!state.fsCurrentPath) return;
+    try {
+      const res = await api("/api/boxes/batch-preview", {
+        method: "POST",
+        body: JSON.stringify({ path: state.fsCurrentPath }),
+      });
+      const subs = res.subfolders || [];
+      if (!subs.length) {
+        toast("该目录下方没有发现包含视频的子文件夹");
+        return;
+      }
+      state.batchFolders = subs;
+      el.batchList.innerHTML = subs.map((sf, i) => `
+        <label class="m-batch-item">
+          <span><input type="checkbox" class="m-batch-chk" data-i="${i}" ${sf.already_added ? "" : "checked"} /> 📁 ${escapeHtml(sf.name)}</span>
+          <small style="color:var(--text-dim)">${sf.video_count}个${sf.already_added ? " · 已存在" : ""}</small>
+        </label>
+      `).join("");
+      el.batchSheet.classList.remove("hidden");
+    } catch (err) { toast(err.message); }
+  };
+  el.batchClose.onclick = () => el.batchSheet.classList.add("hidden");
+  el.batchConfirm.onclick = async () => {
+    const picked = [];
+    el.batchList.querySelectorAll(".m-batch-chk:checked").forEach((chk) => {
+      const item = state.batchFolders[Number(chk.dataset.i)];
+      if (item) picked.push({ path: item.path, name: item.name });
+    });
+    if (!picked.length) { toast("请至少勾选一个子文件夹"); return; }
+    try {
+      const res = await api("/api/boxes/batch", {
+        method: "POST",
+        body: JSON.stringify({ folders: picked, include_subfolders: el.fsSub.checked }),
+      });
+      toast(`批量导入完成：新增 ${res.count} 个收纳箱`);
+      el.batchSheet.classList.add("hidden");
+      el.fsModal.classList.add("hidden");
+      await loadInitialState(false);
+    } catch (err) { toast(err.message); }
+  };
+
+  el.btnDeepRefresh.onclick = async () => {
+    toast("正在深度扫描电脑父目录新增文件夹...");
+    try {
+      const res = await api("/api/boxes/deep-refresh", { method: "POST", body: JSON.stringify({ min_videos: 1 }) });
+      const addedCnt = (res.added || []).length;
+      toast(addedCnt ? `深度刷新发现并新增 ${addedCnt} 个收纳箱！` : "深度刷新完成，暂无新文件夹");
+      await loadInitialState(true);
+    } catch (err) { toast(err.message); }
+  };
+
+  function openBoxActions(box) {
+    state.actionBox = box;
+    el.baTitle.textContent = box.name;
+    el.baPin.textContent = box.pinned ? "📌 取消置顶" : "📌 置顶收纳箱";
+    el.baRandom.textContent = box.in_random !== false ? "🎲 从随机刷中移除" : "🎲 加入随机刷";
+    el.baBackdrop.classList.remove("hidden");
+  }
+  el.baClose.onclick = () => el.baBackdrop.classList.add("hidden");
+  el.baBackdrop.onclick = (e) => { if (e.target === el.baBackdrop) el.baBackdrop.classList.add("hidden"); };
+
+  el.baRefresh.onclick = async () => {
+    const b = state.actionBox;
+    el.baBackdrop.classList.add("hidden");
+    if (!b) return;
+    await openBox(b, true);
+    toast(`已刷新 ${b.name}`);
+  };
+  el.baPin.onclick = async () => {
+    const b = state.actionBox;
+    el.baBackdrop.classList.add("hidden");
+    if (!b) return;
+    await api(`/api/boxes/${b.id}/pin`, { method: "POST", body: JSON.stringify({ pinned: !b.pinned }) });
+    await loadInitialState(false);
+  };
+  el.baRandom.onclick = async () => {
+    const b = state.actionBox;
+    el.baBackdrop.classList.add("hidden");
+    if (!b) return;
+    await api(`/api/boxes/${b.id}/random`, { method: "POST", body: JSON.stringify({ in_random: b.in_random === false }) });
+    await loadInitialState(false);
+  };
+  el.baRename.onclick = async () => {
+    const b = state.actionBox;
+    el.baBackdrop.classList.add("hidden");
+    if (!b) return;
+    const next = window.prompt("输入新的收纳箱名称：", b.name);
+    if (!next || !next.trim()) return;
+    try {
+      await api(`/api/boxes/${b.id}`, { method: "PATCH", body: JSON.stringify({ name: next.trim() }) });
+      await loadInitialState(false);
+    } catch (err) { toast(err.message); }
+  };
+  async function moveBoxOrder(delta) {
+    const b = state.actionBox;
+    el.baBackdrop.classList.add("hidden");
+    if (!b) return;
+    const ids = state.boxes.map((x) => x.id);
+    const idx = ids.indexOf(b.id);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ids.length) return;
+    [ids[idx], ids[targetIdx]] = [ids[targetIdx], ids[idx]];
+    await api("/api/boxes/reorder", { method: "PUT", body: JSON.stringify({ order: ids }) });
+    await loadInitialState(false);
+  }
+  el.baUp.onclick = () => moveBoxOrder(-1);
+  el.baDown.onclick = () => moveBoxOrder(1);
+  el.baDelete.onclick = async () => {
+    const b = state.actionBox;
+    el.baBackdrop.classList.add("hidden");
+    if (!b) return;
+    if (!window.confirm(`确定将「${b.name}」从收纳箱列表中移出？（不会删除电脑本地文件）`)) return;
+    await api(`/api/boxes/${b.id}`, { method: "DELETE" });
+    await loadInitialState(false);
+    toast(`已移出 ${b.name}`);
+  };
+
+  // ---- Save Video to Phone Sheet ----
+  function openSaveSheet(v) {
+    if (!v) return;
+    const ext = (v.ext || "").toLowerCase();
+    el.saveName.textContent = v.name || "视频";
+    el.saveMeta.textContent = `原格式：${ext || "视频"} · 大小：${fmtSize(v.size || 0)}`;
+    el.saveRawLink.href = `/api/video/${v.id}/download`;
+    const isMp4Friendly = [".mp4", ".m4v", ".mov"].includes(ext);
+    if (!isMp4Friendly) {
+      el.saveMp4Link.href = `/api/video/${v.id}/download?format=mp4`;
+      el.saveMp4Link.classList.remove("hidden");
+    } else {
+      el.saveMp4Link.classList.add("hidden");
+    }
+    el.saveTip.innerHTML = isIOS
+      ? "<b>iPhone 保存方法：</b>点击下载后，在 Safari 地址栏点蓝色 <b>⬇</b> → 打开已下载视频 → 点左下角 <b>分享 ⬆</b> → 选择「<b>存储视频</b>」即可存入手机相册（或存在「文件」App）。"
+      : "<b>安卓保存方法：</b>点击即可通过浏览器高速下载到手机 <code>Download</code> 文件夹，系统相册会自动收录。";
+    el.saveBackdrop.classList.remove("hidden");
+  }
+  el.saveClose.onclick = () => el.saveBackdrop.classList.add("hidden");
+  el.saveBackdrop.onclick = (e) => { if (e.target === el.saveBackdrop) el.saveBackdrop.classList.add("hidden"); };
+  el.saveRawLink.onclick = () => { toast("开始下载原视频..."); setTimeout(() => el.saveBackdrop.classList.add("hidden"), 700); };
+  el.saveMp4Link.onclick = () => { toast("电脑端正在打包通用 MP4，稍后自动弹出下载..."); setTimeout(() => el.saveBackdrop.classList.add("hidden"), 1100); };
 
   // ---- Mobile Settings & PWA Install ----
   el.setStream.value = prefs.streamMode;
   el.setPlayMode.value = prefs.playMode;
   el.setCover.checked = prefs.coverMode;
 
-  el.setStream.onchange = () => {
-    prefs.streamMode = el.setStream.value;
-    localStorage.setItem("vbm_stream", prefs.streamMode);
-  };
+  el.setStream.onchange = () => { prefs.streamMode = el.setStream.value; localStorage.setItem("vbm_stream", prefs.streamMode); };
   el.setPlayMode.onchange = () => {
     prefs.playMode = el.setPlayMode.value;
     localStorage.setItem("vbm_playmode", prefs.playMode);
@@ -456,11 +694,9 @@
     renderBoxes();
   };
 
-  if (isIOS) {
-    el.installHint.innerHTML = "苹果手机安装方法：使用 <b>Safari 浏览器</b>打开本页，点底部 <b>分享按钮 ⬆</b> → 选择「<b>添加到主屏幕</b>」，即可像原生 App 一样全屏使用！";
-  } else {
-    el.installHint.innerHTML = "安卓手机安装方法：在 Chrome / Edge 菜单中点击「<b>添加到主屏幕</b>」或「<b>安装应用</b>」即可生成桌面图标。";
-  }
+  el.installHint.innerHTML = isIOS
+    ? "苹果手机安装方法：使用 <b>Safari 浏览器</b>打开本页，点底部 <b>分享按钮 ⬆</b> → 选择「<b>添加到主屏幕</b>」，即可像原生 App 一样全屏使用！"
+    : "安卓手机安装方法：在 Chrome / Edge 菜单中点击「<b>添加到主屏幕</b>」或「<b>安装应用</b>」即可生成桌面图标。";
 
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
@@ -481,10 +717,7 @@
 
   // ---- Fullscreen Touch Player ----
   function destroyHls() {
-    if (state.hls) {
-      try { state.hls.destroy(); } catch (_) {}
-      state.hls = null;
-    }
+    if (state.hls) { try { state.hls.destroy(); } catch (_) {} state.hls = null; }
   }
 
   function applyVideoTransform() {
@@ -498,9 +731,7 @@
       const fit1 = Math.min(box.width / vw, box.height / vh);
       const dispW = vw * fit1;
       const dispH = vh * fit1;
-      if (dispH > 0 && dispW > 0) {
-        scale = Math.min(box.width / dispH, box.height / dispW);
-      }
+      if (dispH > 0 && dispW > 0) scale = Math.min(box.width / dispH, box.height / dispW);
     }
     el.video.style.objectFit = prefs.fitMode;
     el.video.style.transform = `rotate(${rot}deg) scale(${scale.toFixed(3)})`;
@@ -514,10 +745,7 @@
       const ext = (info.ext || "").toLowerCase();
       const vc = (info.vcodec || "").toLowerCase();
       const ac = (info.acodec || "").toLowerCase();
-      const okContainer = [".mp4", ".m4v", ".mov"].includes(ext);
-      const okV = ["h264", "hevc", ""].includes(vc);
-      const okA = ["aac", "mp3", "alac", "flac", ""].includes(ac);
-      return !(okContainer && okV && okA);
+      return !([".mp4", ".m4v", ".mov"].includes(ext) && ["h264", "hevc", ""].includes(vc) && ["aac", "mp3", "alac", "flac", ""].includes(ac));
     }
     return !info.direct_play;
   }
@@ -527,11 +755,9 @@
     el.video.pause();
     el.video.removeAttribute("src");
     el.video.load();
-
     state.usingHls = Boolean(forceHls);
     el.pModeBadge.textContent = state.usingHls ? "HLS转码" : "原画";
     el.loadingPill.classList.remove("hidden");
-
     const startTime = Number(info.resume_pos || 0);
 
     if (!state.usingHls) {
@@ -543,24 +769,19 @@
       };
       el.video.onloadedmetadata = () => {
         if (token !== state.loadToken) return;
-        if (startTime > 3 && startTime < (el.video.duration || 0) - 2) {
-          el.video.currentTime = startTime;
-        }
+        if (startTime > 3 && startTime < (el.video.duration || 0) - 2) el.video.currentTime = startTime;
         applyVideoTransform();
       };
       el.video.play().catch(() => {});
       return;
     }
 
-    // HLS mode: native on iOS Safari, hls.js on Android Chrome
     el.video.onerror = null;
     if (isIOS || el.video.canPlayType("application/vnd.apple.mpegurl")) {
       el.video.src = info.hls_url;
       el.video.onloadedmetadata = () => {
         if (token !== state.loadToken) return;
-        if (startTime > 3 && startTime < (el.video.duration || 0) - 2) {
-          el.video.currentTime = startTime;
-        }
+        if (startTime > 3 && startTime < (el.video.duration || 0) - 2) el.video.currentTime = startTime;
         applyVideoTransform();
       };
       el.video.play().catch(() => {});
@@ -585,7 +806,6 @@
     state.index = (idx + state.queue.length) % state.queue.length;
     const v = state.queue[state.index];
     const token = ++state.loadToken;
-
     el.pTitle.textContent = v.name || "视频";
     el.pSub.textContent = `${state.index + 1} / ${state.queue.length}${state.randomMode ? " · 🎲 随机刷" : ""}`;
     el.pCur.textContent = "00:00";
@@ -606,9 +826,7 @@
       el.pLikeCnt.textContent = String(info.likes || 0);
       el.pCmtCnt.textContent = String(info.comment_count || 0);
       attachSource(info, shouldUseHls(info), token);
-    } catch (err) {
-      toast(err.message);
-    }
+    } catch (err) { toast(err.message); }
   }
 
   function openPlayer(list, startIndex, isRandom) {
@@ -634,33 +852,24 @@
     el.video.load();
     el.cmtSheet.classList.add("hidden");
     el.playerOverlay.classList.add("hidden");
-    if (state.tab === "random") {
-      switchTab("boxes");
-    }
+    if (state.tab === "random") switchTab("boxes");
   }
 
   function stepVideo(dir) {
     if (!state.queue.length) return;
-    if (!state.randomMode) {
-      playIndex(state.index + dir);
-      return;
-    }
+    if (!state.randomMode) { playIndex(state.index + dir); return; }
     if (dir < 0 && state.randomPos > 0) {
       state.randomPos--;
-      const prevId = state.randomHistory[state.randomPos];
-      const idx = state.queue.findIndex((x) => x.id === prevId);
+      const idx = state.queue.findIndex((x) => x.id === state.randomHistory[state.randomPos]);
       if (idx >= 0) { playIndex(idx); return; }
     }
     if (dir > 0 && state.randomPos < state.randomHistory.length - 1) {
       state.randomPos++;
-      const nextId = state.randomHistory[state.randomPos];
-      const idx = state.queue.findIndex((x) => x.id === nextId);
+      const idx = state.queue.findIndex((x) => x.id === state.randomHistory[state.randomPos]);
       if (idx >= 0) { playIndex(idx); return; }
     }
     let nextIdx = Math.floor(Math.random() * state.queue.length);
-    if (state.queue.length > 1 && nextIdx === state.index) {
-      nextIdx = (nextIdx + 1) % state.queue.length;
-    }
+    if (state.queue.length > 1 && nextIdx === state.index) nextIdx = (nextIdx + 1) % state.queue.length;
     state.randomHistory = state.randomHistory.slice(0, state.randomPos + 1);
     state.randomHistory.push(state.queue[nextIdx].id);
     state.randomPos = state.randomHistory.length - 1;
@@ -669,26 +878,16 @@
 
   el.video.addEventListener("canplay", () => el.loadingPill.classList.add("hidden"));
   el.video.addEventListener("waiting", () => el.loadingPill.classList.remove("hidden"));
-  el.video.addEventListener("playing", () => {
-    el.loadingPill.classList.add("hidden");
-    el.playInd.classList.add("hidden");
-  });
-  el.video.addEventListener("pause", () => {
-    if (!el.playerOverlay.classList.contains("hidden")) el.playInd.classList.remove("hidden");
-  });
+  el.video.addEventListener("playing", () => { el.loadingPill.classList.add("hidden"); el.playInd.classList.add("hidden"); });
+  el.video.addEventListener("pause", () => { if (!el.playerOverlay.classList.contains("hidden")) el.playInd.classList.remove("hidden"); });
   el.video.addEventListener("timeupdate", () => {
     if (state.seekDragging) return;
     const dur = el.video.duration || 0;
     const cur = el.video.currentTime || 0;
     el.pCur.textContent = fmtTime(cur);
-    if (dur > 0) {
-      el.pDur.textContent = fmtTime(dur);
-      el.pSeek.value = Math.round((cur / dur) * 1000);
-    }
+    if (dur > 0) { el.pDur.textContent = fmtTime(dur); el.pSeek.value = Math.round((cur / dur) * 1000); }
   });
-  el.video.addEventListener("ended", () => {
-    if (prefs.playMode === "sequence") stepVideo(1);
-  });
+  el.video.addEventListener("ended", () => { if (prefs.playMode === "sequence") stepVideo(1); });
 
   el.pSeek.addEventListener("input", () => {
     state.seekDragging = true;
@@ -701,101 +900,73 @@
     state.seekDragging = false;
   });
 
-  // Touch Swipe + Tap / Double-Tap
-  let _touchStartY = 0;
-  let _touchStartX = 0;
-  let _touchMoved = false;
-  let _lastTapAt = 0;
-  let _tapTimer = 0;
-
+  let _touchStartY = 0, _touchStartX = 0, _touchMoved = false, _lastTapAt = 0, _tapTimer = 0;
   el.stage.addEventListener("touchstart", (e) => {
-    if (e.target.closest(".m-p-top, .m-p-rail, .m-p-bottom, .m-sheet")) return;
-    if (e.touches.length !== 1) return;
+    if (e.target.closest(".m-p-top, .m-p-rail, .m-p-bottom, .m-sheet") || e.touches.length !== 1) return;
     _touchStartY = e.touches[0].clientY;
     _touchStartX = e.touches[0].clientX;
     _touchMoved = false;
     el.video.style.transition = "none";
   }, { passive: true });
-
   el.stage.addEventListener("touchmove", (e) => {
-    if (!_touchStartY || e.touches.length !== 1) return;
-    if (e.target.closest(".m-p-top, .m-p-rail, .m-p-bottom, .m-sheet")) return;
+    if (!_touchStartY || e.touches.length !== 1 || e.target.closest(".m-p-top, .m-p-rail, .m-p-bottom, .m-sheet")) return;
     const dy = e.touches[0].clientY - _touchStartY;
     const dx = e.touches[0].clientX - _touchStartX;
     if (Math.abs(dy) > 10 || Math.abs(dx) > 10) _touchMoved = true;
     if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 12) {
-      const clamped = Math.max(-140, Math.min(140, dy * 0.45));
-      el.video.style.marginTop = `${clamped}px`;
+      el.video.style.marginTop = `${Math.max(-140, Math.min(140, dy * 0.45))}px`;
     }
   }, { passive: true });
-
   el.stage.addEventListener("touchend", (e) => {
     el.video.style.transition = "transform 0.16s ease-out, margin-top 0.18s ease-out";
     el.video.style.marginTop = "0px";
     if (!_touchStartY) return;
-    const touch = e.changedTouches[0];
-    const dy = touch.clientY - _touchStartY;
+    const dy = e.changedTouches[0].clientY - _touchStartY;
     _touchStartY = 0;
-
-    if (_touchMoved && Math.abs(dy) > 65) {
-      if (dy < 0) stepVideo(1);
-      else stepVideo(-1);
-      return;
-    }
+    if (_touchMoved && Math.abs(dy) > 65) { if (dy < 0) stepVideo(1); else stepVideo(-1); return; }
     if (!_touchMoved && !e.target.closest(".m-p-top, .m-p-rail, .m-p-bottom, .m-sheet")) {
       const now = Date.now();
       if (now - _lastTapAt < 280) {
-        clearTimeout(_tapTimer);
-        _lastTapAt = 0;
-        triggerLikeBurst();
+        clearTimeout(_tapTimer); _lastTapAt = 0;
+        el.heartBurst.classList.remove("hidden");
+        el.heartBurst.style.animation = "none"; el.heartBurst.offsetHeight; el.heartBurst.style.animation = "";
+        setTimeout(() => el.heartBurst.classList.add("hidden"), 660);
+        if (state.allowInteract) el.pLike.click();
       } else {
         _lastTapAt = now;
-        _tapTimer = setTimeout(() => {
-          if (el.video.paused) el.video.play().catch(() => {});
-          else el.video.pause();
-        }, 250);
+        _tapTimer = setTimeout(() => { if (el.video.paused) el.video.play().catch(() => {}); else el.video.pause(); }, 250);
       }
     }
   });
 
-  function triggerLikeBurst() {
-    el.heartBurst.classList.remove("hidden");
-    el.heartBurst.style.animation = "none";
-    el.heartBurst.offsetHeight;
-    el.heartBurst.style.animation = "";
-    setTimeout(() => el.heartBurst.classList.add("hidden"), 660);
-    if (state.allowInteract) el.pLike.click();
-  }
-
   el.pClose.onclick = closePlayer;
   el.pPrev.onclick = () => stepVideo(-1);
   el.pNext.onclick = () => stepVideo(1);
-  el.pModeBadge.onclick = () => {
-    if (!state.currentInfo) return;
-    attachSource(state.currentInfo, !state.usingHls, ++state.loadToken);
+  el.pModeBadge.onclick = () => { if (state.currentInfo) attachSource(state.currentInfo, !state.usingHls, ++state.loadToken); };
+  el.pSave.onclick = () => { if (state.queue[state.index]) openSaveSheet(state.queue[state.index]); };
+  el.pCast.onclick = async () => {
+    const v = state.queue[state.index];
+    if (!v) return;
+    try {
+      await api("/api/mobile/pc/play", { method: "POST", body: JSON.stringify({ video_id: v.id }) });
+      toast("已推送至电脑端 VideoBox 立即播放！");
+    } catch (err) { toast(err.message); }
   };
-  el.pFit.onclick = () => {
-    prefs.fitMode = prefs.fitMode === "contain" ? "cover" : "contain";
-    applyVideoTransform();
-  };
+  el.pFit.onclick = () => { prefs.fitMode = prefs.fitMode === "contain" ? "cover" : "contain"; applyVideoTransform(); };
   const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
   el.pSpeed.onclick = () => {
-    const idx = (SPEEDS.indexOf(prefs.speed) + 1) % SPEEDS.length;
-    prefs.speed = SPEEDS[idx];
+    prefs.speed = SPEEDS[(SPEEDS.indexOf(prefs.speed) + 1) % SPEEDS.length];
     el.video.playbackRate = prefs.speed;
     el.pSpeedTxt.textContent = `${prefs.speed}x`;
   };
-  el.pRotate.onclick = async () => {
+  el.pRotate.onclick = () => {
     const v = state.queue[state.index];
     if (!v) return;
     const nextRot = ((state.rotations[v.id] || 0) + 90) % 360;
     state.rotations[v.id] = nextRot;
     applyVideoTransform();
-    if (state.allowInteract) {
-      api(`/api/video/${v.id}/rotation`, { method: "PATCH", body: JSON.stringify({ rotation: nextRot }) }).catch(() => {});
-    }
+    if (state.allowInteract) api(`/api/video/${v.id}/rotation`, { method: "PATCH", body: JSON.stringify({ rotation: nextRot }) }).catch(() => {});
   };
-
   el.pFav.onclick = async () => {
     const v = state.queue[state.index];
     if (!v) return;
@@ -807,7 +978,6 @@
       toast(res.is_favorite ? "已加入收藏夹" : "已取消收藏");
     } catch (err) { toast(err.message); }
   };
-
   el.pLike.onclick = async () => {
     const v = state.queue[state.index];
     if (!v) return;
@@ -818,7 +988,6 @@
       v.likes = res.likes;
     } catch (err) { toast(err.message); }
   };
-
   async function openComments() {
     const v = state.queue[state.index];
     if (!v) return;
@@ -829,22 +998,17 @@
       const cmts = res.comments || [];
       el.cmtTotal.textContent = String(cmts.length);
       el.pCmtCnt.textContent = String(cmts.length);
-      if (!cmts.length) {
-        el.cmtList.innerHTML = `<div class="m-empty">暂无评论，来抢沙发吧</div>`;
-      } else {
-        el.cmtList.innerHTML = cmts.map((c) => `
+      el.cmtList.innerHTML = cmts.length
+        ? cmts.map((c) => `
           <div class="m-cmt-item">
             <div class="m-cmt-avatar">${escapeHtml(c.avatar || "😎")}</div>
             <div>
               <div class="m-cmt-author">${escapeHtml(c.author || "手机访客")} · ${escapeHtml(c.created_at_str || "")}</div>
               <div class="m-cmt-body">${escapeHtml(c.content)}</div>
             </div>
-          </div>
-        `).join("");
-      }
-    } catch (err) {
-      el.cmtList.innerHTML = `<div class="m-empty">${escapeHtml(err.message)}</div>`;
-    }
+          </div>`).join("")
+        : `<div class="m-empty">暂无评论，来抢沙发吧</div>`;
+    } catch (err) { el.cmtList.innerHTML = `<div class="m-empty">${escapeHtml(err.message)}</div>`; }
   }
   el.pComment.onclick = openComments;
   el.cmtClose.onclick = () => el.cmtSheet.classList.add("hidden");
@@ -863,6 +1027,7 @@
     } catch (err) { toast(err.message); }
   };
 
+  applyPermissionUi();
   if (state.authenticated) {
     loadInitialState();
   }

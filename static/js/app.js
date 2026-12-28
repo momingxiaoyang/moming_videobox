@@ -5003,6 +5003,10 @@
     if (portEl && document.activeElement !== portEl) portEl.value = data.port || 18766;
     const intEl = $("mob-interact-toggle");
     if (intEl) intEl.checked = Boolean(data.allow_interact);
+    const manEl = $("mob-manage-toggle");
+    if (manEl) manEl.checked = Boolean(data.allow_manage);
+    const fwElToggle = $("mob-filewrite-toggle");
+    if (fwElToggle) fwElToggle.checked = Boolean(data.allow_file_write);
 
     // Channels: USB / Wi-Fi / LAN / optional ADB
     const chList = [];
@@ -5165,10 +5169,35 @@
           body: JSON.stringify({ allow_interact: e.target.checked }),
         });
         renderMobileHub(res);
-        toast(e.target.checked ? "已允许手机端收藏/点赞/评论" : "已切换为手机端纯浏览只读模式");
+        toast(e.target.checked ? "已允许手机端收藏/点赞/评论" : "已关闭手机端互动修改权限");
       } catch (err) { toast(err.message); }
     };
   }
+  if ($("mob-manage-toggle")) {
+    $("mob-manage-toggle").onchange = async (e) => {
+      try {
+        const res = await api("/api/mobile/bridge/toggle", {
+          method: "POST",
+          body: JSON.stringify({ allow_manage: e.target.checked }),
+        });
+        renderMobileHub(res);
+        toast(e.target.checked ? "已开启手机端远程管理电脑收纳箱权限" : "已关闭手机端管理电脑权限");
+      } catch (err) { toast(err.message); }
+    };
+  }
+  if ($("mob-filewrite-toggle")) {
+    $("mob-filewrite-toggle").onchange = async (e) => {
+      try {
+        const res = await api("/api/mobile/bridge/toggle", {
+          method: "POST",
+          body: JSON.stringify({ allow_file_write: e.target.checked }),
+        });
+        renderMobileHub(res);
+        toast(e.target.checked ? "已允许手机端修改硬盘视频文件名" : "已锁定硬盘视频原文件名");
+      } catch (err) { toast(err.message); }
+    };
+  }
+  window.__vbReloadLibrary = () => loadInitialState(false);
   if ($("mob-copy-url")) {
     $("mob-copy-url").onclick = async () => {
       const val = ($("mob-cur-url") && $("mob-cur-url").value) || "";

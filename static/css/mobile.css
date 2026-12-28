@@ -674,3 +674,215 @@ html, body {
   max-width: 86vw;
   text-align: center;
 }
+
+/* PC Management Toolbar & Box More Button */
+.m-pc-ctrl-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.m-ctrl-chip {
+  flex: 1;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.m-ctrl-primary {
+  background: var(--accent-soft);
+  border-color: rgba(254, 44, 85, 0.55);
+  color: #ffd7df;
+}
+.m-box-card { position: relative; }
+.m-box-more {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.16);
+  background: rgba(11, 13, 20, 0.72);
+  color: #fff;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+.m-box-badges {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: flex;
+  gap: 4px;
+  z-index: 3;
+}
+.m-box-badge {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(0,0,0,0.68);
+  font-size: 10px;
+}
+
+/* Quick Save Button on Video Card */
+.m-vcard-save {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.18);
+  background: rgba(11, 13, 20, 0.74);
+  color: #fff;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* PC Folder Browser Fullscreen Modal */
+.m-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+.m-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: calc(10px + var(--safe-top)) 12px 10px;
+  background: #101320;
+  border-bottom: 1px solid var(--border);
+}
+.m-modal-title { font-size: 15px; font-weight: 700; }
+.m-fs-path-bar {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+  background: #131726;
+  border-bottom: 1px solid var(--border);
+  word-break: break-all;
+}
+.m-fs-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 12px;
+}
+.m-fs-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: var(--text);
+  width: 100%;
+  text-align: left;
+}
+.m-fs-item:active { background: var(--bg-elev); }
+.m-fs-footer {
+  padding: 10px 12px calc(12px + var(--safe-bottom));
+  background: #101320;
+  border-top: 1px solid var(--border);
+}
+.m-fs-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 10px;
+}
+.m-fs-chk { display: flex; align-items: center; gap: 5px; color: var(--text); }
+.m-fs-btn-row { display: flex; gap: 8px; }
+.m-fs-btn-row .m-btn-primary { flex: 1.2; height: 42px; font-size: 14px; }
+.m-btn-outline { flex: 1; height: 42px; border-radius: 14px; font-size: 13px; }
+
+/* Action / Batch / Save Bottom Sheets */
+.m-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(0, 0, 0, 0.58);
+  display: flex;
+  align-items: flex-end;
+}
+.m-sheet-static {
+  position: relative;
+  width: 100%;
+}
+.m-action-list {
+  padding: 8px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.m-action-btn {
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  padding: 0 14px;
+}
+.m-action-danger {
+  color: #ff7f91;
+  background: rgba(255, 86, 108, 0.1);
+  border-color: rgba(255, 86, 108, 0.28);
+}
+.m-batch-list {
+  max-height: 45vh;
+  overflow-y: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.m-batch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.m-batch-footer { padding: 10px 14px 14px; border-top: 1px solid var(--border); }
+
+.m-save-body { padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.m-save-name { font-size: 15px; font-weight: 700; word-break: break-all; }
+.m-save-meta { font-size: 12px; color: var(--text-dim); }
+.m-btn-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  height: 44px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.m-btn-secondary {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.m-save-tip { font-size: 12px; color: var(--text-dim); line-height: 1.5; }

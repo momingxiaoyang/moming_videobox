@@ -774,6 +774,136 @@ def get_or_render_hls_segment(
     return seg_path
 
 
+def export_mobile_mp4(video_id: str, file_path: str, has_audio: bool = True) -> Path:
+    """Create (and cache) an iOS/Android compatible H.264+AAC MP4 file with faststart for mobile saving."""
+    export_dir = HLS_CACHE_DIR / "_exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    out_path = export_dir / f"{video_id}.mp4"
+    try:
+        src_mtime = os.stat(file_path).st_mtime
+        if out_path.is_file() and out_path.stat().st_size > 0 and out_path.stat().st_mtime >= src_mtime:
+            os.utime(out_path, None)
+            return out_path
+    except OSError:
+        pass
+
+    lock = _get_seg_lock(f"export:{video_id}", 0)
+    with lock:
+        if out_path.is_file() and out_path.stat().st_size > 0:
+            return out_path
+        tmp_path = export_dir / f"{video_id}.{os.getpid()}.{threading.get_ident()}.tmp.mp4"
+        try:
+            if FFMPEG_EXE:
+                cmd = [
+                    FFMPEG_EXE,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel", "error",
+                    "-i", file_path,
+                    "-map", "0:v:0",
+                    "-map", "0:a:0?",
+                    "-c:v", "libx264",
+                    "-preset", "veryfast",
+                    "-crf", "21",
+                    "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart",
+                ]
+                if has_audio:
+                    cmd += ["-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "44100"]
+                else:
+                    cmd += ["-an"]
+                cmd.append(str(tmp_path))
+                _run_tracked_ffmpeg(cmd, file_path=file_path, video_id=f"export:{video_id}", timeout=300)
+            else:
+                from fractions import Fraction
+                with av.open(file_path) as in_ctx:
+                    if not in_ctx.streams.video:
+                        raise RuntimeError("No video stream")
+                    v_in = in_ctx.streams.video[0]
+                    a_in = in_ctx.streams.audio[0] if (has_audio and in_ctx.streams.audio) else None
+                    in_w = int(v_in.codec_context.width or 1280)
+                    in_h = int(v_in.codec_context.height or 720)
+                    scale = min(1.0, 1920.0 / float(max(in_w, in_h, 1)))
+                    out_w = max(2, int(in_w * scale) // 2 * 2)
+                    out_h = max(2, int(in_h * scale) // 2 * 2)
+                    avg_rate = v_in.average_rate or v_in.base_rate or Fraction(30, 1)
+                    try:
+                        fv = float(avg_rate)
+                        fps_frac = Fraction(30, 1) if (fv < 10.0 or fv > 60.0) else Fraction(avg_rate).limit_denominator(1001)
+                    except Exception:
+                        fps_frac = Fraction(30, 1)
+
+                    with av.open(str(tmp_path), mode="w", format="mp4", options={"movflags": "+faststart"}) as out_ctx:
+                        v_out = out_ctx.add_stream("libx264", rate=fps_frac)
+                        v_out.width = out_w
+                        v_out.height = out_h
+                        v_out.pix_fmt = "yuv420p"
+                        v_out.time_base = Fraction(1, 90000)
+                        v_out.options = {"preset": "veryfast", "crf": "21"}
+
+                        a_out = None
+                        resampler = None
+                        if a_in is not None:
+                            try:
+                                a_out = out_ctx.add_stream("aac", rate=44100)
+                                a_out.layout = "stereo"
+                                a_out.time_base = Fraction(1, 44100)
+                                a_out.bit_rate = 160000
+                                resampler = av.AudioResampler(format="fltp", layout="stereo", rate=44100)
+                            except Exception:
+                                a_out = None
+                                resampler = None
+
+                        streams = [v_in] + ([a_in] if a_in is not None and a_out is not None else [])
+                        last_v_pts = -1
+                        next_a_pts = 0
+                        v_count = 0
+                        for pkt in in_ctx.demux(streams):
+                            if pkt.dts is None and pkt.pts is None and pkt.size == 0:
+                                continue
+                            is_v = pkt.stream == v_in
+                            for frame in pkt.decode():
+                                if is_v:
+                                    vf_frame = frame.reformat(width=out_w, height=out_h, format="yuv420p")
+                                    if frame.pts is not None and pkt.stream.time_base is not None:
+                                        p90 = int(round(float(frame.pts * pkt.stream.time_base) * 90000))
+                                    else:
+                                        p90 = int(round((v_count / float(fps_frac)) * 90000))
+                                    last_v_pts = max(last_v_pts + 1, p90)
+                                    vf_frame.pts = last_v_pts
+                                    vf_frame.time_base = Fraction(1, 90000)
+                                    vf_frame.pict_type = av.video.frame.PictureType.NONE
+                                    v_count += 1
+                                    for op in v_out.encode(vf_frame):
+                                        out_ctx.mux(op)
+                                elif a_out is not None and resampler is not None:
+                                    for af in resampler.resample(frame):
+                                        af.pts = next_a_pts
+                                        af.time_base = Fraction(1, 44100)
+                                        next_a_pts += af.samples
+                                        for op in a_out.encode(af):
+                                            out_ctx.mux(op)
+
+                        for op in v_out.encode(None):
+                            out_ctx.mux(op)
+                        if a_out is not None:
+                            for op in a_out.encode(None):
+                                out_ctx.mux(op)
+
+            if tmp_path.exists() and tmp_path.stat().st_size > 0:
+                os.replace(tmp_path, out_path)
+            else:
+                raise RuntimeError("MP4 export produced empty file")
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+    _prune_hls_cache_if_needed()
+    return out_path
+
+
 def _schedule_prefetch(
     video_id: str,
     file_path: str,

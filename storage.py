@@ -150,6 +150,8 @@ DEFAULT_PREFS = {
     "remote_pin": "",
     "remote_secret": "",
     "remote_allow_interact": True,
+    "remote_allow_manage": True,
+    "remote_allow_file_write": False,
 }
 
 

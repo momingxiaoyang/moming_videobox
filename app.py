@@ -43,6 +43,7 @@ from mobile_bridge import (
     get_adb_status,
     get_firewall_status,
     list_network_endpoints,
+    list_pc_directory,
     make_qr_png_bytes,
 )
 from storage import LibraryStore, sort_videos
@@ -291,6 +292,8 @@ def _ensure_remote_security_prefs():
         "secret": secret,
         "qr_token": qr_token,
         "allow_interact": bool(prefs.get("remote_allow_interact", True)),
+        "allow_manage": bool(prefs.get("remote_allow_manage", True)),
+        "allow_file_write": bool(prefs.get("remote_allow_file_write", False)),
     }
 
 
@@ -352,9 +355,24 @@ _REMOTE_READ_EXACT = {
 _REMOTE_INTERACT_RE = re.compile(
     r"^/api/video/[^/]+/(?:favorite|like|comments|progress|rotation|stretch)$"
 )
-_REMOTE_READ_RE = re.compile(
-    r"^(?:/api/boxes/[^/]+/videos|/api/thumb/[^/]+|/api/video/[^/]+/(?:seek-thumb|stream-info|raw|comments)|/api/hls/[^/]+/(?:playlist\.m3u8|seg_\d+\.ts))$"
+_REMOTE_MANAGE_RE = re.compile(
+    r"^(?:/api/boxes(?:/(?:batch-preview|batch|deep-refresh|reorder|[^/]+(?:/(?:pin|random|probe))?))?|/api/mobile/pc/play|/api/video/[^/]+/comments/[^/]+)$"
 )
+_REMOTE_READ_RE = re.compile(
+    r"^(?:/api/boxes/[^/]+/videos|/api/thumb/[^/]+|/api/video/[^/]+/(?:seek-thumb|stream-info|raw|download|comments)|/api/hls/[^/]+/(?:playlist\.m3u8|seg_\d+\.ts))$"
+)
+_REMOTE_RENAME_RE = re.compile(r"^/api/video/[^/]+/rename$")
+
+
+def _notify_desktop_reload() -> None:
+    if _main_window is None:
+        return
+    def _run():
+        try:
+            _main_window.evaluate_js("window.__vbReloadLibrary && window.__vbReloadLibrary()")
+        except Exception:
+            pass
+    threading.Thread(target=_run, daemon=True).start()
 
 
 @app.before_request
@@ -380,6 +398,10 @@ def _enforce_remote_security():
         return jsonify({"error": "请输入访问密码完成验证", "need_auth": True}), 401
 
     if request.method == "GET":
+        if path == "/api/mobile/fs/list":
+            if not cfg["allow_manage"]:
+                return jsonify({"error": "电脑端未开启手机远程管理权限"}), 403
+            return None
         if path in _REMOTE_READ_EXACT or _REMOTE_READ_RE.match(path):
             return None
         return jsonify({"error": "手机端无权访问该电脑接口"}), 403
@@ -389,7 +411,21 @@ def _enforce_remote_security():
             return jsonify({"error": "电脑端当前开启了仅浏览模式，暂不允许修改互动数据"}), 403
         return None
 
-    return jsonify({"error": "手机端处于只读安全保护，禁止修改或删除电脑本地文件"}), 403
+    if request.method in ("POST", "PATCH", "PUT", "DELETE") and _REMOTE_MANAGE_RE.match(path):
+        if not cfg["allow_manage"]:
+            return jsonify({"error": "电脑端未开启手机远程管理电脑功能权限"}), 403
+        return None
+
+    if request.method == "PATCH" and _REMOTE_RENAME_RE.match(path):
+        data = request.get_json(silent=True) or {}
+        mode = (data.get("mode") or "app").strip().lower()
+        if mode == "disk" and not cfg["allow_file_write"]:
+            return jsonify({"error": "电脑端未允许手机修改硬盘原文件名"}), 403
+        if not cfg["allow_manage"] and not cfg["allow_file_write"]:
+            return jsonify({"error": "电脑端未开启手机重命名权限"}), 403
+        return None
+
+    return jsonify({"error": "手机端无权执行此系统级操作"}), 403
 
 
 @app.route("/")
@@ -1518,6 +1554,92 @@ def api_window_action():
     return jsonify(res), code
 
 
+@app.after_request
+def _sync_desktop_after_remote_manage(resp):
+    if _is_remote_request() and request.method in ("POST", "PATCH", "PUT", "DELETE") and resp.status_code < 400:
+        if _REMOTE_MANAGE_RE.match(request.path or "") or _REMOTE_RENAME_RE.match(request.path or ""):
+            if request.path != "/api/mobile/pc/play":
+                _notify_desktop_reload()
+    return resp
+
+
+@app.route("/api/video/<video_id>/download")
+def api_download_video(video_id: str):
+    file_path = store.get_video_path(video_id)
+    if not file_path or not os.path.isfile(file_path):
+        return jsonify({"error": "视频文件不存在"}), 404
+
+    fmt = (request.args.get("format") or "raw").strip().lower()
+    orig_name = os.path.basename(file_path)
+    stem, ext = os.path.splitext(orig_name)
+    alias = (store.get_video_alias(video_id) or "").strip() if hasattr(store, "get_video_alias") else ""
+    safe_stem = re.sub(r'[\\/:*?"<>|]+', "_", alias or stem).strip() or stem or "video"
+
+    if fmt == "mp4":
+        meta = _ensure_video_meta(file_path)
+        already_mp4 = (
+            ext.lower() in (".mp4", ".m4v", ".mov")
+            and (meta.get("vcodec") or "").lower() in ("h264", "hevc")
+            and (meta.get("acodec") or "").lower() in ("aac", "mp3", "")
+        )
+        if not already_mp4:
+            try:
+                exported = _media().export_mobile_mp4(
+                    video_id, file_path, has_audio=bool(meta.get("has_audio", True))
+                )
+                return send_file(
+                    str(exported),
+                    mimetype="video/mp4",
+                    as_attachment=True,
+                    download_name=f"{safe_stem}.mp4",
+                    conditional=True,
+                )
+            except Exception as exc:
+                return jsonify({"error": f"MP4 兼容转码导出失败: {exc}"}), 500
+        return send_file(
+            file_path,
+            mimetype="video/mp4",
+            as_attachment=True,
+            download_name=f"{safe_stem}{ext.lower()}",
+            conditional=True,
+        )
+
+    return send_file(
+        file_path,
+        mimetype=_guess_video_mime(file_path),
+        as_attachment=True,
+        download_name=f"{safe_stem}{ext}",
+        conditional=True,
+    )
+
+
+@app.route("/api/mobile/fs/list")
+def api_mobile_fs_list():
+    path_arg = (request.args.get("path") or "").strip()
+    try:
+        return jsonify(list_pc_directory(path_arg))
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/mobile/pc/play", methods=["POST"])
+def api_mobile_pc_play():
+    data = request.get_json(silent=True) or {}
+    vid = (data.get("video_id") or "").strip()
+    fpath = store.get_video_path(vid)
+    if not fpath or not os.path.isfile(fpath):
+        return jsonify({"error": "视频文件不存在"}), 404
+    try:
+        _queue_open_file(fpath)
+        return jsonify({"ok": True})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
 @app.route("/manifest.webmanifest")
 def api_manifest():
     return send_file(str(BASE_DIR / "static" / "manifest.webmanifest"), mimetype="application/manifest+json")
@@ -1543,7 +1665,13 @@ def mobile_page():
         authed = _verify_mobile_session(request.cookies.get("vb_mobile_session", ""), cfg["secret"])
     else:
         authed = True
-    return render_template("mobile.html", authenticated=authed, allow_interact=cfg["allow_interact"])
+    return render_template(
+        "mobile.html",
+        authenticated=authed,
+        allow_interact=cfg["allow_interact"],
+        allow_manage=cfg["allow_manage"],
+        allow_file_write=cfg["allow_file_write"],
+    )
 
 
 @app.route("/api/mobile/ping")
@@ -1563,6 +1691,8 @@ def api_mobile_status():
     return jsonify({
         "authenticated": authed,
         "allow_interact": cfg["allow_interact"],
+        "allow_manage": cfg["allow_manage"],
+        "allow_file_write": cfg["allow_file_write"],
         "client_mode": "remote" if is_rem else "local",
     })
 
@@ -1578,7 +1708,12 @@ def api_mobile_auth():
     )
     if not ok:
         return jsonify({"ok": False, "error": "访问密码错误"}), 401
-    resp = jsonify({"ok": True, "allow_interact": cfg["allow_interact"]})
+    resp = jsonify({
+        "ok": True,
+        "allow_interact": cfg["allow_interact"],
+        "allow_manage": cfg["allow_manage"],
+        "allow_file_write": cfg["allow_file_write"],
+    })
     resp.set_cookie(
         "vb_mobile_session",
         _sign_mobile_session(cfg["secret"]),
@@ -1615,6 +1750,8 @@ def _build_bridge_status_payload():
         "pin": cfg["pin"],
         "token": cfg["qr_token"],
         "allow_interact": cfg["allow_interact"],
+        "allow_manage": cfg["allow_manage"],
+        "allow_file_write": cfg["allow_file_write"],
         "last_error": remote_bridge.last_error(),
         "endpoints": endpoints,
         "adb": adb_info,
@@ -1638,6 +1775,10 @@ def api_mobile_bridge_toggle():
         patch["remote_access_enabled"] = bool(data["enabled"])
     if "allow_interact" in data:
         patch["remote_allow_interact"] = bool(data["allow_interact"])
+    if "allow_manage" in data:
+        patch["remote_allow_manage"] = bool(data["allow_manage"])
+    if "allow_file_write" in data:
+        patch["remote_allow_file_write"] = bool(data["allow_file_write"])
     if "port" in data:
         try:
             p = max(1024, min(65535, int(data["port"])))

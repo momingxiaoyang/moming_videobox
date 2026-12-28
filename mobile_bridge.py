@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image
 from werkzeug.serving import make_server
 
-from config import BASE_DIR, IS_MACOS, IS_WINDOWS
+from config import BASE_DIR, IS_MACOS, IS_WINDOWS, PORTABLE_ROOT, VIDEO_EXTENSIONS
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -743,3 +743,111 @@ class RemoteServerManager:
             ]
         active.sort(key=lambda x: x["last_seen"], reverse=True)
         return active
+
+
+# ---------------------------------------------------------------------------
+# PC Directory Browser for Remote Box Addition (Mobile Companion)
+# ---------------------------------------------------------------------------
+
+_SKIP_DIR_NAMES = {
+    "$recycle.bin",
+    "system volume information",
+    "recovery",
+    "$windows.~bt",
+    "__pycache__",
+    ".git",
+    "node_modules",
+}
+
+
+def list_pc_directory(dir_path: str = "") -> Dict[str, Any]:
+    """List PC drives/shortcuts (when dir_path is empty) or subdirectories + video count."""
+    raw = (dir_path or "").strip()
+    if not raw:
+        items: List[Dict[str, Any]] = []
+        seen = set()
+
+        def _add_root(label: str, path_obj: Path, kind: str = "shortcut") -> None:
+            try:
+                p_str = str(path_obj.resolve()) if path_obj.exists() else str(path_obj)
+            except Exception:
+                p_str = str(path_obj)
+            norm = os.path.normcase(p_str)
+            if norm in seen or not os.path.isdir(p_str):
+                return
+            seen.add(norm)
+            items.append({"name": label, "path": p_str, "kind": kind})
+
+        _add_root(f"📦 VideoBox 所在目录 ({PORTABLE_ROOT.name})", PORTABLE_ROOT, "shortcut")
+        home = Path.home()
+        _add_root("🎬 本机视频目录 (Videos)", home / "Videos", "shortcut")
+        _add_root("📥 本机下载目录 (Downloads)", home / "Downloads", "shortcut")
+
+        if IS_WINDOWS:
+            import ctypes
+            try:
+                mask = ctypes.windll.kernel32.GetLogicalDrives()
+                for i in range(26):
+                    if mask & (1 << i):
+                        drv = f"{chr(65 + i)}:\\"
+                        if os.path.isdir(drv):
+                            _add_root(f"💾 本地磁盘 ({drv[:2]})", Path(drv), "drive")
+            except Exception:
+                pass
+        else:
+            _add_root("🏠 用户主目录", home, "shortcut")
+            vols = Path("/Volumes")
+            if vols.is_dir():
+                for child in sorted(vols.iterdir()):
+                    if child.is_dir():
+                        _add_root(f"💾 {child.name}", child, "drive")
+            _add_root("根目录 /", Path("/"), "drive")
+
+        return {
+            "current_path": "",
+            "parent_path": "",
+            "direct_video_count": 0,
+            "dirs": items,
+        }
+
+    target = os.path.abspath(os.path.normpath(raw))
+    if not os.path.isdir(target):
+        raise FileNotFoundError("电脑端目录不存在或无法访问")
+
+    parent_p = os.path.dirname(target.rstrip("\\/")) if len(target.rstrip("\\/")) > 2 else ""
+    if IS_WINDOWS and re.match(r"^[A-Za-z]:\\?$", target):
+        parent_p = ""
+    elif not IS_WINDOWS and target == "/":
+        parent_p = ""
+
+    dirs: List[Dict[str, Any]] = []
+    direct_videos = 0
+    try:
+        with os.scandir(target) as it:
+            for entry in it:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        name = entry.name
+                        if name.startswith(".") or name.lower() in _SKIP_DIR_NAMES:
+                            continue
+                        dirs.append({
+                            "name": name,
+                            "path": entry.path,
+                            "kind": "dir",
+                        })
+                    elif entry.is_file(follow_symlinks=False):
+                        ext = os.path.splitext(entry.name)[1].lower()
+                        if ext in VIDEO_EXTENSIONS:
+                            direct_videos += 1
+                except OSError:
+                    continue
+    except PermissionError as exc:
+        raise PermissionError(f"无权访问目录: {exc}")
+
+    dirs.sort(key=lambda d: d["name"].lower())
+    return {
+        "current_path": target,
+        "parent_path": parent_p,
+        "direct_video_count": direct_videos,
+        "dirs": dirs[:500],
+    }

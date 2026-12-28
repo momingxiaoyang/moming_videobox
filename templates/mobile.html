@@ -11,13 +11,15 @@
   <link rel="icon" href="/static/videobox.png" type="image/png" />
   <link rel="apple-touch-icon" href="/static/videobox.png" />
   <title>VideoBox · 手机伴侣</title>
-  <link rel="stylesheet" href="/static/css/mobile.css?v=5.0" />
+  <link rel="stylesheet" href="/static/css/mobile.css?v=5.1" />
   <script>
     window.__VB_MOBILE_AUTH__ = {{ authenticated|tojson }};
     window.__VB_MOBILE_INTERACT__ = {{ allow_interact|tojson }};
+    window.__VB_MOBILE_MANAGE__ = {{ allow_manage|tojson }};
+    window.__VB_MOBILE_FILE_WRITE__ = {{ allow_file_write|tojson }};
   </script>
   <script defer src="/static/vendor/hls.min.js"></script>
-  <script defer src="/static/js/mobile.js?v=5.0"></script>
+  <script defer src="/static/js/mobile.js?v=5.1"></script>
 </head>
 <body>
   <!-- Auth Lock Screen -->
@@ -58,7 +60,7 @@
           <img class="m-brand-icon" src="/static/videobox.png" alt="VideoBox" />
           <div>
             <div class="m-brand-name">VideoBox 手机伴侣</div>
-            <div id="m-conn-sub" class="m-brand-sub">已连接电脑 · 同网/USB 实时直连</div>
+            <div id="m-conn-sub" class="m-brand-sub">已连接电脑 · 远程观影与控制</div>
           </div>
         </div>
         <button id="m-btn-refresh" class="m-icon-btn" title="刷新">↻</button>
@@ -70,7 +72,7 @@
         <button id="m-btn-cover-toggle" class="m-pill-btn">🖼 封面</button>
       </div>
 
-      <!-- Search Row (shown on boxes / search) -->
+      <!-- Search Row -->
       <div id="m-search-wrap" class="m-search-wrap">
         <span class="m-search-icon">🔍</span>
         <input id="m-search-input" type="search" placeholder="全局搜索电脑中的所有视频..." />
@@ -82,6 +84,10 @@
     <main class="m-main">
       <!-- Page: Boxes Overview -->
       <section id="m-page-boxes" class="m-page">
+        <div id="m-pc-ctrl-bar" class="m-pc-ctrl-bar hidden">
+          <button id="m-btn-add-box" class="m-ctrl-chip m-ctrl-primary">＋ 添加电脑文件夹</button>
+          <button id="m-btn-deep-refresh" class="m-ctrl-chip">↻ 深度扫描新文件夹</button>
+        </div>
         <div id="m-box-grid" class="m-box-grid"></div>
         <div id="m-boxes-empty" class="m-empty hidden">电脑端暂无收纳箱</div>
       </section>
@@ -150,8 +156,8 @@
         </div>
 
         <div class="m-card">
-          <div class="m-card-title">🔐 连接与安全</div>
-          <div id="m-sec-desc" class="m-setting-desc" style="margin-bottom:12px;">电脑本地文件受只读保护，手机端不会修改或删除电脑磁盘视频。</div>
+          <div class="m-card-title">🔐 权限与连接</div>
+          <div id="m-sec-desc" class="m-setting-desc" style="margin-bottom:12px;">正在读取当前连接权限...</div>
           <button id="m-btn-logout" class="m-btn-danger">🔒 退出当前连接验证</button>
         </div>
       </section>
@@ -176,6 +182,77 @@
         <span class="m-tab-txt">设置/安装</span>
       </button>
     </nav>
+  </div>
+
+  <!-- PC Folder Browser Modal (Add Box / Batch Import) -->
+  <div id="m-fs-modal" class="m-modal hidden">
+    <div class="m-modal-head">
+      <button id="m-fs-close" class="m-back-btn">✕ 关闭</button>
+      <div class="m-modal-title">浏览电脑文件夹</div>
+      <button id="m-fs-up" class="m-pill-btn">↑ 上一级</button>
+    </div>
+    <div id="m-fs-path-bar" class="m-fs-path-bar">电脑磁盘与快捷目录</div>
+    <div id="m-fs-list" class="m-fs-list"></div>
+    <div id="m-fs-footer" class="m-fs-footer hidden">
+      <div class="m-fs-meta-row">
+        <span id="m-fs-stats">当前目录：0 个视频，0 个子文件夹</span>
+        <label class="m-fs-chk"><input id="m-fs-sub" type="checkbox" checked /> 包含子目录</label>
+      </div>
+      <div class="m-fs-btn-row">
+        <button id="m-fs-add-cur" class="m-btn-primary">＋ 添加此文件夹</button>
+        <button id="m-fs-batch-scan" class="m-pill-btn m-btn-outline">📦 批量导入子文件夹</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch Subfolders Sheet -->
+  <div id="m-batch-sheet" class="m-sheet-backdrop hidden">
+    <div class="m-sheet m-sheet-static">
+      <div class="m-sheet-head">
+        <span>选择要批量导入的子文件夹</span>
+        <button id="m-batch-close" class="m-icon-btn">✕</button>
+      </div>
+      <div id="m-batch-list" class="m-batch-list"></div>
+      <div class="m-batch-footer">
+        <button id="m-batch-confirm" class="m-btn-primary">导入已选文件夹</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Box Management Action Sheet -->
+  <div id="m-box-actions-backdrop" class="m-sheet-backdrop hidden">
+    <div class="m-sheet m-sheet-static">
+      <div class="m-sheet-head">
+        <span id="m-ba-title">管理收纳箱</span>
+        <button id="m-ba-close" class="m-icon-btn">✕</button>
+      </div>
+      <div class="m-action-list">
+        <button id="m-ba-refresh" class="m-action-btn">↻ 刷新扫描本收纳箱</button>
+        <button id="m-ba-pin" class="m-action-btn">📌 置顶 / 取消置顶</button>
+        <button id="m-ba-random" class="m-action-btn">🎲 加入 / 移出随机刷</button>
+        <button id="m-ba-rename" class="m-action-btn">✏️ 重命名收纳箱</button>
+        <button id="m-ba-up" class="m-action-btn">⬆ 排序上移一位</button>
+        <button id="m-ba-down" class="m-action-btn">⬇ 排序下移一位</button>
+        <button id="m-ba-delete" class="m-action-btn m-action-danger">🗑 移出收纳箱（不删电脑原文件）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Video to Phone Sheet -->
+  <div id="m-save-backdrop" class="m-sheet-backdrop hidden">
+    <div class="m-sheet m-sheet-static">
+      <div class="m-sheet-head">
+        <span>⬇ 保存视频到手机</span>
+        <button id="m-save-close" class="m-icon-btn">✕</button>
+      </div>
+      <div class="m-save-body">
+        <div id="m-save-name" class="m-save-name">视频名称</div>
+        <div id="m-save-meta" class="m-save-meta">格式 · 大小</div>
+        <a id="m-save-raw-link" class="m-btn-primary m-btn-link" href="#" download>💾 直接下载原视频文件</a>
+        <a id="m-save-mp4-link" class="m-btn-secondary m-btn-link hidden" href="#" download>🎬 转为通用 MP4 保存（iPhone 相册可存）</a>
+        <div id="m-save-tip" class="m-save-tip"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Fullscreen Mobile Touch Player -->
@@ -209,6 +286,14 @@
         <button id="m-p-comment" class="m-rail-btn">
           <span class="m-rail-ico">💬</span>
           <span id="m-p-cmt-cnt" class="m-rail-txt">0</span>
+        </button>
+        <button id="m-p-save" class="m-rail-btn">
+          <span class="m-rail-ico">⬇</span>
+          <span class="m-rail-txt">保存</span>
+        </button>
+        <button id="m-p-cast" class="m-rail-btn hidden">
+          <span class="m-rail-ico">📺</span>
+          <span class="m-rail-txt">投电脑</span>
         </button>
         <button id="m-p-rotate" class="m-rail-btn">
           <span class="m-rail-ico">🔄</span>
