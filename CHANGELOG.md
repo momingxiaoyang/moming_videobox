@@ -4,6 +4,16 @@
 
 ---
 
+## [v5.6] 2026-12-30 23:45
+### 播放器 UI 轻量化重构（方案 A：去重 + 统一播放工具箱）
+- **精简右侧互动栏**（[index.html](file:///G:/secert/VideoBox/templates/index.html)、[app.css](file:///G:/secert/VideoBox/static/css/app.css)）：
+  - 将右侧竖排按钮从 `11` 个精简至 `5` 个核心互动按钮（点赞、评论、收藏、上一个、下一个），移除原先与底部栏重复的收纳箱、排序、倍速、旋转、自适应、定位按钮，大幅减少画面遮挡。
+- **底部栏瘦身 + 新增「🎛 播放工具箱」二级面板**（[index.html](file:///G:/secert/VideoBox/templates/index.html)、[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：
+  - 底部右侧仅保留高频控制：`音量`、`倍速`、`🎛 工具箱`、`📦 收纳箱`、`⛶ 全屏`。
+  - 连播模式、排序、A-B 循环、小窗播放、文件夹定位以及旋转/画幅色彩/环境降噪/字幕音轨全部收纳到统一的 `#popover-toolbox` 面板中（支持「← 工具箱」一键返回与激活状态高亮提醒），保留全部快捷键，界面更轻便清爽。
+
+---
+
 ## [v5.5.1] 2026-12-30 23:22
 ### 修复鼠标拖动进度条时误触发拖动整个窗口的问题
 - **严格限制仅顶部标题栏可拖动窗口**（[app.py](file:///G:/secert/VideoBox/app.py)、[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：

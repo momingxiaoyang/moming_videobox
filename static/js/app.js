@@ -183,17 +183,13 @@
     playerVideoTitle: $("player-video-title"),
     playerMetaTags: $("player-meta-tags"),
 
-    sideSortLabel: $("side-sort-label"),
-    sideSpeedBadge: $("side-speed-badge"),
-    sideRotateBadge: $("side-rotate-badge"),
-    sideFitLabel: $("side-fit-label"),
     btnSideLike: $("btn-side-like"),
     sideLikeCount: $("side-like-count"),
     btnSideComment: $("btn-side-comment"),
     sideCommentCount: $("side-comment-count"),
     btnSideFav: $("btn-side-fav"),
     sideFavLabel: $("side-fav-label"),
-    btnSideDrawer: $("btn-side-drawer"),
+    popoverToolbox: $("popover-toolbox"),
     popoverSpeed: $("popover-speed"),
     speedOptionsList: $("speed-options-list"),
     popoverRotate: $("popover-rotate"),
@@ -242,6 +238,7 @@
     btnCtrlFit: $("btn-ctrl-fit"),
     btnCtrlDenoise: $("btn-ctrl-denoise"),
     btnCtrlTracks: $("btn-ctrl-tracks"),
+    btnCtrlToolbox: $("btn-ctrl-toolbox"),
     btnMute: $("btn-mute"),
     volumeSlider: $("volume-slider"),
     btnCtrlDrawer: $("btn-ctrl-drawer"),
@@ -546,7 +543,6 @@
 
     // Speed UI
     const speedStr = `${Number(speed)}x`;
-    el.sideSpeedBadge.textContent = speedStr;
     el.btnCtrlSpeed.textContent = `${speedStr} 倍速`;
     if (!rightHoldState.longActive) {
       setPlayerSpeed(Number(speed) || 1.0);
@@ -573,8 +569,8 @@
     syncDenoiseUI(state.preferences.denoise_mode || "off");
 
     // Sort UI
-    el.sideSortLabel.textContent = getSortShortLabel(sort_by, sort_order);
     el.btnCtrlSort.textContent = getSortFullLabel(sort_by, sort_order);
+    el.btnCtrlSort.classList.toggle("active", sort_by !== "name" || sort_order !== "asc");
     document.querySelectorAll(".sort-opt-btn").forEach((btn) => {
       const match = btn.dataset.sort === sort_by && (sort_by === "random" || btn.dataset.order === sort_order);
       btn.classList.toggle("active", match);
@@ -602,6 +598,7 @@
       pause: "⏸ 播完暂停",
     };
     el.btnCtrlMode.textContent = modeMap[play_mode] || modeMap.sequence;
+    el.btnCtrlMode.classList.toggle("active", play_mode !== "sequence");
     el.mainVideo.loop = play_mode === "loop";
 
     // Volume
@@ -618,9 +615,6 @@
     // Fit & Scale UI
     const fitMode = state.preferences.fit_mode || "contain";
     const scaleVal = Math.max(0.5, Math.min(2.0, Number(state.preferences.video_scale ?? 1.0)));
-    const fitShortMap = { contain: "自适应", cover: "铺满", fill: "拉伸", original: "原始" };
-    const fitFullMap = { contain: "📐 自适应", cover: "⛶ 铺满窗口", fill: "↔ 拉伸铺满", original: "🎞 原始尺寸" };
-    el.sideFitLabel.textContent = fitShortMap[fitMode] || "自适应";
     updateStretchUI();
     document.querySelectorAll(".fit-opt-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.fit === fitMode);
@@ -629,6 +623,7 @@
     el.scaleValueLabel.textContent = `${Math.round(scaleVal * 100)}%`;
 
     updateRotationUI();
+    syncToolboxBadge();
     if (state.playerOpen) {
       updateVideoViewport();
     }
@@ -653,21 +648,35 @@
       el.btnCtrlFit.textContent = label;
       el.btnCtrlFit.classList.toggle("active", isStretched || scaleVal !== 1.0 || fitMode !== "contain");
     }
-    const sideFitBtn = $("btn-side-fit");
-    if (sideFitBtn) {
-      sideFitBtn.classList.toggle("active", isStretched);
-    }
+    syncToolboxBadge();
   }
 
   function updateRotationUI() {
     const rot = state.currentRotation || 0;
-    el.sideRotateBadge.textContent = `${rot}°`;
     el.btnCtrlRotate.textContent = `🔄 ${rot}°`;
     el.btnCtrlRotate.classList.toggle("active", rot !== 0);
-    $("btn-side-rotate").classList.toggle("active", rot !== 0);
     document.querySelectorAll(".rotate-opt-btn").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.rot) === rot);
     });
+    syncToolboxBadge();
+  }
+
+  function syncToolboxBadge() {
+    if (!el.btnCtrlToolbox) return;
+    const p = state.preferences || {};
+    const sx = Number(state.currentStretch?.x ?? 1.0);
+    const sy = Number(state.currentStretch?.y ?? 1.0);
+    const hasCustom =
+      (state.currentRotation || 0) !== 0 ||
+      (p.denoise_mode || "off") !== "off" ||
+      (p.fit_mode || "contain") !== "contain" ||
+      Math.abs(Number(p.video_scale ?? 1.0) - 1.0) >= 0.01 ||
+      Math.abs(sx - 1.0) >= 0.01 ||
+      Math.abs(sy - 1.0) >= 0.01 ||
+      (p.play_mode || "sequence") !== "sequence" ||
+      (p.sort_by || "name") !== "name" ||
+      (state.abLoop && state.abLoop.a !== null);
+    el.btnCtrlToolbox.classList.toggle("active", Boolean(hasCustom));
   }
 
   let _mpvBoundsRaf = 0;
@@ -2060,7 +2069,6 @@
     // Prepare drawer box (closed by default when opened externally; otherwise restore user's remembered drawer state)
     state.drawerOpen = opts.forceDrawerClosed ? false : Boolean(state.preferences.drawer_open);
     el.playerDrawer.classList.toggle("hidden", !state.drawerOpen);
-    el.btnSideDrawer.classList.toggle("active", state.drawerOpen);
     el.btnCtrlDrawer.classList.toggle("active", state.drawerOpen);
     state.drawerBoxId = boxId;
     if (state.drawerOpen) {
@@ -2074,6 +2082,7 @@
 
   function _hasOpenPopover() {
     return (
+      (el.popoverToolbox && !el.popoverToolbox.classList.contains("hidden")) ||
       !el.popoverSpeed.classList.contains("hidden") ||
       !el.popoverSort.classList.contains("hidden") ||
       !el.popoverRotate.classList.contains("hidden") ||
@@ -3090,7 +3099,6 @@
       state.drawerMode = preferredMode;
     }
     el.playerDrawer.classList.toggle("hidden", !state.drawerOpen);
-    el.btnSideDrawer.classList.toggle("active", state.drawerOpen);
     el.btnCtrlDrawer.classList.toggle("active", state.drawerOpen);
     if (el.btnSideComment) {
       el.btnSideComment.classList.toggle("active", state.drawerOpen && state.drawerMode === "comments");
@@ -3901,7 +3909,6 @@
   });
 
   $("btn-player-top-drawer").onclick = () => toggleDrawer(undefined, "boxes");
-  el.btnSideDrawer.onclick = () => toggleDrawer(undefined, "boxes");
   el.btnCtrlDrawer.onclick = () => toggleDrawer(undefined, "boxes");
 
   $("btn-side-reveal").onclick = () => {
@@ -3961,6 +3968,7 @@
       $("set-denoise-mode").value = m;
     }
     _syncWebAudioDenoise(m);
+    syncToolboxBadge();
   }
 
   function applyDenoiseLive(mode) {
@@ -3991,6 +3999,7 @@
       el.btnCtrlAb.textContent = "🔁 A-B";
       el.btnCtrlAb.classList.remove("active");
     }
+    syncToolboxBadge();
   }
 
   function resetAbLoop(syncMpv = true) {
@@ -4091,6 +4100,7 @@
   }
 
   function hideAllPopovers() {
+    if (el.popoverToolbox) el.popoverToolbox.classList.add("hidden");
     el.popoverSpeed.classList.add("hidden");
     el.popoverSort.classList.add("hidden");
     el.popoverRotate.classList.add("hidden");
@@ -4105,13 +4115,18 @@
     if (willShow) pop.classList.remove("hidden");
   }
 
-  $("btn-side-speed").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSpeed); };
+  if (el.btnCtrlToolbox && el.popoverToolbox) {
+    el.btnCtrlToolbox.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverToolbox); };
+  }
+  document.querySelectorAll("[data-back-toolbox]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      if (el.popoverToolbox) togglePopover(el.popoverToolbox);
+    };
+  });
   el.btnCtrlSpeed.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSpeed); };
-  $("btn-side-sort").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSort); };
   el.btnCtrlSort.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverSort); };
-  $("btn-side-rotate").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverRotate); };
   el.btnCtrlRotate.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverRotate); };
-  $("btn-side-fit").onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverFit); };
   el.btnCtrlFit.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverFit); };
   if (el.btnCtrlDenoise && el.popoverDenoise) {
     el.btnCtrlDenoise.onclick = (e) => { e.stopPropagation(); togglePopover(el.popoverDenoise); };

@@ -107,7 +107,7 @@
       100% { transform: translateX(220%); }
     }
   </style>
-  <link rel="stylesheet" href="/static/css/app.css?v=5.3" />
+  <link rel="stylesheet" href="/static/css/app.css?v=5.6" />
   <script>
     window.__VB_BOOT_OPEN__ = {{ boot_open|tojson }};
     window.__VB_DESKTOP_FRAMELESS__ = {{ desktop_frameless|tojson }};
@@ -116,7 +116,7 @@
   </script>
   <script defer src="/static/vendor/hls.min.js"></script>
   <script defer src="/static/js/vb_window.js?v=5.3"></script>
-  <script defer src="/static/js/app.js?v=5.3"></script>
+  <script defer src="/static/js/app.js?v=5.6"></script>
 </head>
 <body class="{{ 'native-mpv-playing' if (external_open and native_mpv) else '' }}">
   <!-- Custom Dark Frameless Window Chrome & Resize Borders (Desktop) -->
@@ -499,7 +499,7 @@
             <div id="player-meta-tags" class="player-meta-tags"></div>
           </div>
 
-          <!-- Right-Side Vertical Floating Action Stack (Image 2) -->
+          <!-- Right-Side Vertical Floating Action Stack (Core Interactions) -->
           <div class="player-side-actions">
             <button id="btn-side-like" class="side-action-btn side-like-btn" title="左键点赞 (+1) · 右键取消点赞 (-1)">
               <div class="side-icon-circle">🤍</div>
@@ -521,30 +521,29 @@
               <div class="side-icon-circle">▼</div>
               <span>下一个</span>
             </button>
-            <button id="btn-side-drawer" class="side-action-btn" title="打开/收起右侧收纳箱 (B)">
-              <div class="side-icon-circle">📦</div>
-              <span>收纳箱</span>
-            </button>
-            <button id="btn-side-sort" class="side-action-btn" title="切换播放顺序">
-              <div class="side-icon-circle">🔀</div>
-              <span id="side-sort-label">名称序</span>
-            </button>
-            <button id="btn-side-speed" class="side-action-btn" title="播放倍速">
-              <div class="side-icon-circle speed-circle" id="side-speed-badge">1x</div>
-              <span>倍速</span>
-            </button>
-            <button id="btn-side-rotate" class="side-action-btn" title="旋转画面方向 (R，单视频记忆)">
-              <div class="side-icon-circle speed-circle" id="side-rotate-badge">0°</div>
-              <span>旋转</span>
-            </button>
-            <button id="btn-side-fit" class="side-action-btn" title="自适应与画面尺寸调整">
-              <div class="side-icon-circle">📐</div>
-              <span id="side-fit-label">自适应</span>
-            </button>
-            <button id="btn-side-reveal" class="side-action-btn" title="在文件夹中定位">
-              <div class="side-icon-circle">📂</div>
-              <span>定位</span>
-            </button>
+          </div>
+
+          <!-- Unified Player Toolbox Popover -->
+          <div id="popover-toolbox" class="player-popover popover-toolbox hidden">
+            <div class="popover-title-row">
+              <div class="popover-title">🎛 播放工具箱</div>
+              <span class="toolbox-hint">快捷键照常可用</span>
+            </div>
+            <div class="toolbox-section-label">播放控制</div>
+            <div class="toolbox-grid">
+              <button id="btn-ctrl-mode" class="toolbox-tile" title="切换连播模式">🔁 顺序连播</button>
+              <button id="btn-ctrl-sort" class="toolbox-tile toolbox-subtrigger" title="切换排序/随机">🔤 名称正序</button>
+              <button id="btn-ctrl-ab" class="toolbox-tile" title="A-B 片段循环：第1次设起点A，第2次设终点B，第3次清除">🔁 A-B</button>
+              <button id="btn-mini-window" class="toolbox-tile" title="小窗播放（在新窗口等大小打开，支持同时播放多个视频）">🪟 小窗播放</button>
+              <button id="btn-side-reveal" class="toolbox-tile toolbox-span2" title="在资源管理器文件夹中定位当前视频">📂 在文件夹中定位当前视频</button>
+            </div>
+            <div class="toolbox-section-label">画面与音频</div>
+            <div class="toolbox-grid">
+              <button id="btn-ctrl-rotate" class="toolbox-tile toolbox-subtrigger" title="画面旋转 (R)">🔄 0°</button>
+              <button id="btn-ctrl-fit" class="toolbox-tile toolbox-subtrigger" title="自适应、比例与色彩微调">📐 自适应</button>
+              <button id="btn-ctrl-denoise" class="toolbox-tile toolbox-subtrigger" title="环境降噪（录制杂音抑制）">🎙 原声</button>
+              <button id="btn-ctrl-tracks" class="toolbox-tile toolbox-subtrigger" title="音轨与字幕设置">💬 字幕/音轨</button>
+            </div>
           </div>
 
           <!-- Quick Popover Menus inside Player -->
@@ -559,7 +558,10 @@
           </div>
 
           <div id="popover-rotate" class="player-popover hidden">
-            <div class="popover-title">画面旋转 · 单视频记忆</div>
+            <div class="popover-title-row">
+              <div class="popover-title">画面旋转 · 单视频记忆</div>
+              <button class="popover-back-btn" data-back-toolbox>← 工具箱</button>
+            </div>
             <div class="rotate-quick-row">
               <button id="btn-rotate-ccw" class="rotate-step-btn" title="逆时针旋转 90°">⟲ 左转90°</button>
               <button id="btn-rotate-cw" class="rotate-step-btn" title="顺时针旋转 90°">⟳ 右转90°</button>
@@ -573,6 +575,10 @@
           </div>
 
           <div id="popover-fit" class="player-popover popover-wide hidden">
+            <div class="popover-title-row" style="margin-bottom:6px;">
+              <div class="popover-title" style="margin:0;">画面比例与色彩</div>
+              <button class="popover-back-btn" data-back-toolbox>← 工具箱</button>
+            </div>
             <div class="popover-tabs">
               <button class="popover-tab-btn active" data-fit-tab="aspect">📐 画幅与缩放</button>
               <button class="popover-tab-btn" data-fit-tab="color">🎨 画面色彩</button>
@@ -643,7 +649,10 @@
           </div>
 
           <div id="popover-tracks" class="player-popover popover-wide hidden">
-            <div class="popover-title">💬 音轨与字幕设置（支持拖入 .srt/.ass）</div>
+            <div class="popover-title-row">
+              <div class="popover-title">💬 音轨与字幕</div>
+              <button class="popover-back-btn" data-back-toolbox>← 工具箱</button>
+            </div>
             <div class="tracks-section-label">音轨选择</div>
             <div id="tracks-audio-list" class="tracks-list"></div>
             <div class="tracks-section-label" style="margin-top:8px;">字幕选择</div>
@@ -663,7 +672,10 @@
           </div>
 
           <div id="popover-denoise" class="player-popover popover-wide hidden">
-            <div class="popover-title">🎙 实时环境降噪 · 录制杂音抑制</div>
+            <div class="popover-title-row">
+              <div class="popover-title">🎙 实时环境降噪</div>
+              <button class="popover-back-btn" data-back-toolbox>← 工具箱</button>
+            </div>
             <div class="denoise-opt-list">
               <button class="denoise-opt-btn" data-denoise="off">
                 <div class="denoise-opt-title">🔇 关闭（原声直出）</div>
@@ -681,7 +693,10 @@
           </div>
 
           <div id="popover-sort" class="player-popover hidden">
-            <div class="popover-title">播放顺序</div>
+            <div class="popover-title-row">
+              <div class="popover-title">播放顺序</div>
+              <button class="popover-back-btn" data-back-toolbox>← 工具箱</button>
+            </div>
             <div class="sort-popover-list">
               <button class="sort-opt-btn" data-sort="random" data-order="asc">🎲 随机播放</button>
               <button class="sort-opt-btn" data-sort="name" data-order="asc">🔤 按名称正序</button>
@@ -724,23 +739,14 @@
               </div>
 
               <div class="controls-right">
-                <button id="btn-ctrl-mode" class="ctrl-pill" title="切换连播模式">🔁 顺序连播</button>
-                <button id="btn-ctrl-ab" class="ctrl-pill" title="A-B 片段循环：第1次设起点A，第2次设终点B，第3次清除">🔁 A-B</button>
-                <button id="btn-ctrl-sort" class="ctrl-pill" title="切换排序/随机">🔤 名称正序</button>
-                <button id="btn-ctrl-speed" class="ctrl-pill" title="倍速">1x 倍速</button>
-                <button id="btn-ctrl-rotate" class="ctrl-pill" title="画面旋转 (R)">🔄 0°</button>
-                <button id="btn-ctrl-fit" class="ctrl-pill" title="自适应、比例与色彩微调">📐 自适应</button>
-                <button id="btn-ctrl-denoise" class="ctrl-pill" title="环境降噪（录制杂音抑制）">🎙 原声</button>
-                <button id="btn-ctrl-tracks" class="ctrl-pill" title="音轨与字幕设置">💬 字幕/音轨</button>
-
                 <div class="volume-control">
                   <button id="btn-mute" class="ctrl-btn" title="静音 (M)">🔊</button>
                   <input id="volume-slider" type="range" min="0" max="1" step="0.02" value="0.9" />
                 </div>
-
-                <button id="btn-mini-window" class="ctrl-pill" title="小窗播放（在新窗口等大小打开，支持同时播放多个视频）">🪟 小窗播放</button>
-                <button id="btn-fullscreen" class="ctrl-btn" title="全屏 (F)">⛶</button>
+                <button id="btn-ctrl-speed" class="ctrl-pill" title="倍速">1x 倍速</button>
+                <button id="btn-ctrl-toolbox" class="ctrl-pill" title="播放控制、画面调节、降噪与字幕工具箱">🎛 工具箱</button>
                 <button id="btn-ctrl-drawer" class="ctrl-pill drawer-toggle-pill" title="收纳箱列表 (B)">📦 收纳箱</button>
+                <button id="btn-fullscreen" class="ctrl-btn" title="全屏 (F)">⛶</button>
               </div>
             </div>
           </div>

@@ -1298,16 +1298,16 @@ html.desktop-frameless .win-edge-se { bottom: 0; right: 0; width: 9px; height: 9
   color: #ffd666;
 }
 
-/* Right-side Vertical Action Stack (Image 2) */
+/* Right-side Vertical Action Stack (Lightweight Core Interactions) */
 .player-side-actions {
   position: absolute;
   right: 14px;
-  bottom: 68px;
+  bottom: 78px;
   z-index: 14;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
 }
 
 .side-action-btn {
@@ -1379,6 +1379,83 @@ html.desktop-frameless .win-edge-se { bottom: 0; right: 0; width: 9px; height: 9
 
 .player-popover.popover-wide {
   width: 282px;
+}
+
+.player-popover.popover-toolbox {
+  width: 306px;
+}
+
+.popover-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.popover-title-row .popover-title {
+  margin-bottom: 0;
+}
+
+.toolbox-hint {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.popover-back-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.85);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.popover-back-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.toolbox-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.5);
+  margin: 8px 0 6px;
+  letter-spacing: 0.3px;
+}
+
+.toolbox-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.toolbox-tile {
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.92);
+  border-radius: 8px;
+  padding: 8px 9px;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.toolbox-tile:hover {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.toolbox-tile.active {
+  background: var(--accent-soft);
+  border-color: rgba(254, 44, 85, 0.55);
+  color: #ff96aa;
+}
+.toolbox-tile.toolbox-span2 {
+  grid-column: 1 / -1;
 }
 
 .rotate-quick-row {
