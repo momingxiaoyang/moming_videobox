@@ -2777,6 +2777,9 @@
   }
 
   el.progressWrapper.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
     state.isDraggingProgress = true;
     el.progressWrapper.classList.add("dragging");
     seekFromPointerEvent(e, false);

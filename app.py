@@ -1515,6 +1515,7 @@ def api_open_mini_window():
                         resizable=True,
                         min_size=(260, 200),
                         frameless=IS_WINDOWS,
+                        easy_drag=False,
                         shadow=IS_WINDOWS,
                         background_color="#0b0d14",
                     )
@@ -2212,6 +2213,7 @@ def _spawn_main_window():
             height=880,
             min_size=(960, 620),
             frameless=IS_WINDOWS,
+            easy_drag=False,
             shadow=IS_WINDOWS,
             background_color="#0b0d14",
         )
@@ -2300,6 +2302,7 @@ def _spawn_secondary_window(payload: dict):
         y=60 + idx * 30 if _secondary_spawn_count > 1 else None,
         min_size=(760, 500),
         frameless=IS_WINDOWS,
+        easy_drag=False,
         shadow=IS_WINDOWS,
         background_color="#000000",
     )

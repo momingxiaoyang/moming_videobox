@@ -4,6 +4,14 @@
 
 ---
 
+## [v5.5.1] 2026-12-30 23:22
+### 修复鼠标拖动进度条时误触发拖动整个窗口的问题
+- **严格限制仅顶部标题栏可拖动窗口**（[app.py](file:///G:/secert/VideoBox/app.py)、[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：
+  - 在 `webview.create_window`（主窗口、临时副窗口、独立小窗）显式关闭 `easy_drag=False`，彻底禁用 `pywebview` 在无边框模式下注入的全局页面拖拽拦截，确保桌面窗口**只能通过顶部包含最小化/最大化/关闭按钮的标题栏区域拖动**（以及窗口四边调整大小）。
+  - 为播放器进度条 `#progress-wrapper` 的 `mousedown` 增加左键校验与冒泡拦截（`e.preventDefault()` + `e.stopPropagation()`），确保鼠标拖拽进度条流畅精准调整播放进度。
+
+---
+
 ## [v5.5] 2026-12-28 21:30
 ### iOS 控制中心媒体卡片、画中画悬浮与后台播放 / 共享音频适配
 - **接入完整 `MediaSession` 媒体会话**（[mobile.js](file:///G:/secert/VideoBox/static/js/mobile.js)）：
