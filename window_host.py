@@ -5,6 +5,7 @@ Desktop Window Host Helpers (Windows Win32/WinForms Dark Frameless Chrome + macO
 from __future__ import annotations
 
 import ctypes
+import os
 import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -391,3 +392,113 @@ def toggle_window_fullscreen(target_win, mode: str = "toggle") -> Dict[str, Any]
             return {"ok": True, "handled": "native"}
         except Exception:
             return {"ok": False, "handled": "browser"}
+
+
+_EXPLORER_SORT_COL_MAP = {
+    "system.itemnamedisplay": ("name", "mtime"),
+    "system.filename": ("name", "mtime"),
+    "system.datemodified": ("time", "mtime"),
+    "system.itemdate": ("time", "mtime"),
+    "system.datecreated": ("time", "ctime"),
+    "system.size": ("size", "mtime"),
+    "system.media.duration": ("duration", "mtime"),
+}
+
+
+def parse_explorer_sort_columns(raw_sort: str) -> Optional[Dict[str, str]]:
+    """Parse Windows Explorer IShellFolderViewDual3.SortColumns string into VideoBox sort params."""
+    text = (raw_sort or "").strip()
+    if not text:
+        return None
+    if text.lower().startswith("prop:"):
+        text = text[5:]
+    first_col = text.split(";", 1)[0].strip()
+    if not first_col:
+        return None
+    order = "asc"
+    if first_col.startswith("-"):
+        order = "desc"
+        first_col = first_col[1:].strip()
+    elif first_col.startswith("+"):
+        first_col = first_col[1:].strip()
+    mapped = _EXPLORER_SORT_COL_MAP.get(first_col.lower())
+    if not mapped:
+        return None
+    sort_by, time_field = mapped
+    return {
+        "sort_by": sort_by,
+        "sort_order": order,
+        "time_field": time_field,
+        "raw_column": first_col,
+        "source": "explorer",
+    }
+
+
+def detect_explorer_folder_sort(dir_path: str) -> Optional[Dict[str, str]]:
+    """Read live Windows Explorer sort column & direction for an open folder matching dir_path."""
+    if not IS_WINDOWS or not dir_path:
+        return None
+    try:
+        from pathlib import Path
+        import ctypes
+        import clr
+        import System
+
+        clr.AddReference("Microsoft.VisualBasic")
+        from Microsoft.VisualBasic import CallType, Interaction
+
+        norm_targets = {os.path.normcase(os.path.abspath(dir_path))}
+        try:
+            norm_targets.add(os.path.normcase(str(Path(dir_path).resolve())))
+        except Exception:
+            pass
+
+        fg_hwnd = 0
+        fg_root = 0
+        try:
+            user32 = ctypes.windll.user32
+            fg_hwnd = int(user32.GetForegroundWindow() or 0)
+            if fg_hwnd:
+                fg_root = int(user32.GetAncestor(fg_hwnd, 2) or 0)
+        except Exception:
+            pass
+
+        sh_type = System.Type.GetTypeFromProgID("Shell.Application")
+        if sh_type is None:
+            return None
+        sh = System.Activator.CreateInstance(sh_type)
+        wins = Interaction.CallByName(sh, "Windows", CallType.Method)
+        cnt = int(Interaction.CallByName(wins, "Count", CallType.Get))
+
+        best_match: Optional[Dict[str, str]] = None
+        for i in range(cnt):
+            try:
+                w = Interaction.CallByName(wins, "Item", CallType.Method, System.Int32(i))
+                doc = Interaction.CallByName(w, "Document", CallType.Get)
+                if doc is None:
+                    continue
+                folder = Interaction.CallByName(doc, "Folder", CallType.Get)
+                self_item = Interaction.CallByName(folder, "Self", CallType.Get)
+                fpath = str(Interaction.CallByName(self_item, "Path", CallType.Get) or "")
+                if not fpath:
+                    continue
+                cand_norms = {os.path.normcase(os.path.abspath(fpath))}
+                try:
+                    cand_norms.add(os.path.normcase(str(Path(fpath).resolve())))
+                except Exception:
+                    pass
+                if not (norm_targets & cand_norms):
+                    continue
+                raw_sort = str(Interaction.CallByName(doc, "SortColumns", CallType.Get) or "")
+                parsed = parse_explorer_sort_columns(raw_sort)
+                if not parsed:
+                    continue
+                hwnd = int(Interaction.CallByName(w, "HWND", CallType.Get) or 0)
+                if hwnd and (hwnd == fg_hwnd or hwnd == fg_root):
+                    return parsed
+                best_match = parsed
+            except Exception:
+                continue
+        return best_match
+    except Exception:
+        return None

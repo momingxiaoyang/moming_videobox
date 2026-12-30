@@ -75,6 +75,7 @@
     lastOpenSeq: 0,
     externalSession: false,
     tempBox: null, // { id: "__temp_dir__", name, path, video_count, videos }
+    tempBoxSort: null, // { sort_by, sort_order, time_field, sort_source }
     randomFeedMode: false,
     randomHistory: [],
     randomHistoryPos: -1,
@@ -346,14 +347,28 @@
     return out;
   }
 
-  function sortVideoList(videos, sortBy, sortOrder) {
+  function getActiveSortPrefs() {
+    if ((IS_EXTERNAL_WINDOW || state.externalSession) && state.tempBox && state.tempBoxSort) {
+      return state.tempBoxSort;
+    }
+    return {
+      sort_by: state.preferences.sort_by || "name",
+      sort_order: state.preferences.sort_order || "asc",
+      time_field: "mtime",
+      sort_source: "prefs",
+    };
+  }
+
+  function sortVideoList(videos, sortBy, sortOrder, timeField = "mtime") {
     if (sortBy === "random") {
       return shuffleCopy(videos);
     }
     const sign = sortOrder === "desc" ? -1 : 1;
     return videos.slice().sort((a, b) => {
       if (sortBy === "time") {
-        const diff = (a.mtime || 0) - (b.mtime || 0);
+        const av = timeField === "ctime" ? (a.ctime || a.mtime || 0) : (a.mtime || 0);
+        const bv = timeField === "ctime" ? (b.ctime || b.mtime || 0) : (b.mtime || 0);
+        const diff = av - bv;
         if (diff !== 0) return diff * sign;
       } else if (sortBy === "size") {
         const diff = (a.size || 0) - (b.size || 0);
@@ -568,25 +583,30 @@
     // Denoise UI
     syncDenoiseUI(state.preferences.denoise_mode || "off");
 
-    // Sort UI
-    el.btnCtrlSort.textContent = getSortFullLabel(sort_by, sort_order);
-    el.btnCtrlSort.classList.toggle("active", sort_by !== "name" || sort_order !== "asc");
+    // Sort UI (in external folder mode, reflect the detected/active folder sort without overwriting main prefs)
+    const activeSort = getActiveSortPrefs();
+    el.btnCtrlSort.textContent = getSortFullLabel(activeSort.sort_by, activeSort.sort_order);
+    el.btnCtrlSort.classList.toggle("active", activeSort.sort_by !== "name" || activeSort.sort_order !== "asc");
     document.querySelectorAll(".sort-opt-btn").forEach((btn) => {
-      const match = btn.dataset.sort === sort_by && (sort_by === "random" || btn.dataset.order === sort_order);
+      const match = btn.dataset.sort === activeSort.sort_by && (activeSort.sort_by === "random" || btn.dataset.order === activeSort.sort_order);
       btn.classList.toggle("active", match);
     });
-    el.btnReshuffle.classList.toggle("hidden", sort_by !== "random");
+    el.btnReshuffle.classList.toggle("hidden", activeSort.sort_by !== "random");
 
     // Grid, Favorites & Global Search sort pills
+    const gridSort = (state.tempBox && state.currentBoxId === state.tempBox.id && state.tempBoxSort)
+      ? state.tempBoxSort
+      : { sort_by, sort_order };
     [el.gridSortGroup, el.globalSortGroup, el.favoritesSortGroup].forEach((group) => {
       if (!group) return;
+      const useSort = group === el.gridSortGroup ? gridSort : { sort_by, sort_order };
       group.querySelectorAll(".sort-pill").forEach((pill) => {
         const s = pill.dataset.sort;
-        const isActive = s === sort_by;
+        const isActive = s === useSort.sort_by;
         pill.classList.toggle("active", isActive);
         const dirSpan = pill.querySelector(".dir");
         if (dirSpan) {
-          dirSpan.textContent = isActive ? (sort_order === "desc" ? "↓" : "↑") : "";
+          dirSpan.textContent = isActive ? (useSort.sort_order === "desc" ? "↓" : "↑") : "";
         }
       });
     });
@@ -664,6 +684,7 @@
   function syncToolboxBadge() {
     if (!el.btnCtrlToolbox) return;
     const p = state.preferences || {};
+    const activeSort = getActiveSortPrefs();
     const sx = Number(state.currentStretch?.x ?? 1.0);
     const sy = Number(state.currentStretch?.y ?? 1.0);
     const hasCustom =
@@ -674,7 +695,7 @@
       Math.abs(sx - 1.0) >= 0.01 ||
       Math.abs(sy - 1.0) >= 0.01 ||
       (p.play_mode || "sequence") !== "sequence" ||
-      (p.sort_by || "name") !== "name" ||
+      (activeSort.sort_by || "name") !== "name" ||
       (state.abLoop && state.abLoop.a !== null);
     el.btnCtrlToolbox.classList.toggle("active", Boolean(hasCustom));
   }
@@ -1383,7 +1404,8 @@
 
   async function openBoxAndPlay(boxId) {
     if (state.tempBox && boxId === state.tempBox.id) {
-      const videos = sortVideoList(state.tempBox.videos || [], state.preferences.sort_by, state.preferences.sort_order);
+      const eff = state.tempBoxSort || { sort_by: "name", sort_order: "asc", time_field: "mtime" };
+      const videos = sortVideoList(state.tempBox.videos || [], eff.sort_by, eff.sort_order, eff.time_field);
       if (!videos.length) {
         toast("当前文件夹没有可播放的视频");
         return;
@@ -1464,7 +1486,9 @@
   }
 
   function applyGridSortAndFilter() {
-    const { sort_by, sort_order } = state.preferences;
+    const isTempGrid = Boolean(state.tempBox && state.currentBoxId === state.tempBox.id && state.tempBoxSort);
+    const effSort = isTempGrid ? state.tempBoxSort : state.preferences;
+    const { sort_by, sort_order, time_field } = effSort;
     const q = state.searchQuery.trim().toLowerCase();
     let list = state.gridVideosRaw;
     if (q) {
@@ -1472,7 +1496,7 @@
         (v) => (v.name || "").toLowerCase().includes(q) || v.filename.toLowerCase().includes(q)
       );
     }
-    state.gridVideosSorted = sortVideoList(list, sort_by, sort_order);
+    state.gridVideosSorted = sortVideoList(list, sort_by, sort_order, time_field || "mtime");
     renderVideoGrid();
   }
 
@@ -2647,14 +2671,21 @@
 
   function changePlayerSort(sortBy, sortOrder, forceReshuffle = false) {
     const currentVid = state.currentVideo ? state.currentVideo.id : null;
-    savePreference({ sort_by: sortBy, sort_order: sortOrder });
+    const prevSortBy = getActiveSortPrefs().sort_by;
+    if (state.externalSession && state.tempBox) {
+      state.tempBoxSort = { sort_by: sortBy, sort_order: sortOrder, time_field: "mtime", sort_source: "manual" };
+      applyPreferencesUI();
+    } else {
+      savePreference({ sort_by: sortBy, sort_order: sortOrder });
+    }
 
     if (sortBy === "random") {
-      if (forceReshuffle || state.preferences.sort_by === "random") {
+      if (forceReshuffle || prevSortBy === "random") {
         state.queue = shuffleCopy(state.queue);
       }
     } else {
-      state.queue = sortVideoList(state.queue, sortBy, sortOrder);
+      const eff = getActiveSortPrefs();
+      state.queue = sortVideoList(state.queue, sortBy, sortOrder, eff.time_field || "mtime");
     }
 
     if (currentVid) {
@@ -2666,7 +2697,8 @@
     el.playerQueueBadge.textContent = `${state.currentIndex + 1} / ${state.queue.length}`;
 
     if (state.drawerOpen) {
-      state.drawerVideos = sortVideoList(state.drawerVideos, sortBy, sortOrder);
+      const eff = getActiveSortPrefs();
+      state.drawerVideos = sortVideoList(state.drawerVideos, sortBy, sortOrder, eff.time_field || "mtime");
       renderDrawerVideos();
     }
     if (state.activeView === "box-grid") {
@@ -3141,7 +3173,19 @@
     const { sort_by, sort_order } = state.preferences;
 
     if (state.tempBox && boxId === state.tempBox.id) {
-      state.drawerVideos = sortVideoList(state.tempBox.videos || [], sort_by, sort_order);
+      const effSort = (state.externalSession && state.tempBoxSort)
+        ? state.tempBoxSort
+        : { sort_by, sort_order, time_field: "mtime" };
+      if (boxId === state.playingBoxId && effSort.sort_by === "random" && state.queue.length === (state.tempBox.videos || []).length) {
+        state.drawerVideos = state.queue.slice();
+      } else {
+        state.drawerVideos = sortVideoList(
+          state.tempBox.videos || [],
+          effSort.sort_by,
+          effSort.sort_order,
+          effSort.time_field || "mtime"
+        );
+      }
       el.drawerBoxMeta.textContent = `📂 ${state.tempBox.name}（临时文件夹）· ${state.drawerVideos.length} 个视频`;
       renderDrawerVideos();
       return;
@@ -5099,6 +5143,12 @@
 
   function _applyOpenFilePayload(res) {
     state.lastOpenSeq = res.seq || state.lastOpenSeq;
+    state.tempBoxSort = {
+      sort_by: res.sort_by || "name",
+      sort_order: res.sort_order || "asc",
+      time_field: res.time_field || "mtime",
+      sort_source: res.sort_source || "default",
+    };
     state.tempBox = {
       id: "__temp_dir__",
       name: res.box_name || "当前文件夹",
@@ -5115,6 +5165,7 @@
       forceDrawerClosed: true,
       externalSession: true,
     });
+    applyPreferencesUI();
     renderSidebar();
     renderOverview();
   }

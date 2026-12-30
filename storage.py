@@ -1574,6 +1574,7 @@ class LibraryStore:
             return None
         size = st.st_size
         mtime = st.st_mtime
+        ctime = st.st_ctime
         vid = make_video_id(fp)
         with self._lock:
             self._video_index[vid] = fp
@@ -1605,6 +1606,7 @@ class LibraryStore:
             "ext": ext.lstrip(".").upper(),
             "size": size,
             "mtime": mtime,
+            "ctime": ctime,
             "duration": meta.get("duration") if meta else None,
             "width": meta.get("width") if meta else None,
             "height": meta.get("height") if meta else None,
@@ -1648,7 +1650,53 @@ class LibraryStore:
             if rec:
                 items.append(rec)
 
-        items = sort_videos(items, sort_by="name", sort_order="asc")
+        sort_by = "name"
+        sort_order = "asc"
+        time_field = "mtime"
+        sort_source = "default"
+        try:
+            from window_host import detect_explorer_folder_sort
+
+            detected = detect_explorer_folder_sort(parent_dir)
+            if detected:
+                sort_by = detected.get("sort_by", "name") or "name"
+                sort_order = detected.get("sort_order", "asc") or "asc"
+                time_field = detected.get("time_field", "mtime") or "mtime"
+                sort_source = detected.get("source", "explorer") or "explorer"
+        except Exception:
+            pass
+
+        if sort_by == "duration":
+            missing_dur = [it for it in items if it.get("duration") is None]
+            if missing_dur:
+                try:
+                    import time as _t
+                    import media
+
+                    deadline = _t.perf_counter() + 1.2
+                    for it in missing_dur[:80]:
+                        if _t.perf_counter() > deadline:
+                            break
+                        try:
+                            meta = media.probe_video(it["path"])
+                            dur = float(meta.get("duration") or 0.0)
+                            it["duration"] = dur
+                            it["width"] = int(meta.get("width") or 0) or None
+                            it["height"] = int(meta.get("height") or 0) or None
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+
+        if sort_by == "time" and time_field == "ctime":
+            items = sorted(
+                items,
+                key=lambda v: (v.get("ctime") or v.get("mtime") or 0, natural_sort_key(v["filename"])),
+                reverse=(sort_order == "desc"),
+            )
+        else:
+            items = sort_videos(items, sort_by=sort_by, sort_order=sort_order)
+
         idx = next((i for i, v in enumerate(items) if v["id"] == target_vid), 0)
         return {
             "box_id": None,
@@ -1657,6 +1705,10 @@ class LibraryStore:
             "videos": items,
             "target_video_id": target_vid,
             "start_index": idx,
+            "sort_by": sort_by,
+            "sort_order": sort_order,
+            "time_field": time_field,
+            "sort_source": sort_source,
             "external": True,
         }
 

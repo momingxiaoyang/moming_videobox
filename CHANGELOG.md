@@ -4,6 +4,16 @@
 
 ---
 
+## [v5.6.1] 2026-12-31 00:30
+### 外部打开单个视频时自动同步 Windows 文件夹的当前排序顺序
+- **读取打开文件夹的实时排序列与升降序**（[window_host.py](file:///G:/secert/VideoBox/window_host.py)、[storage.py](file:///G:/secert/VideoBox/storage.py)）：
+  - 通过 Windows COM（`Shell.Application`）在毫秒级读取当前匹配该文件夹的 Windows 资源管理器窗口排序列（`SortColumns`），自动同步「名称」「修改日期 / 日期 / 创建日期」「大小」「视频时长」的升序与降序；优先匹配当前前台资源管理器窗口。
+  - 若文件夹按「时长」排序且外部目录尚未缓存时长，将在 `1.2s` 预算内快速探测视频时长后排序；非资源管理器打开或无对应窗口时平滑回退至默认名称升序。
+- **临时收纳箱排序隔离**（[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：
+  - 外部双击打开的临时播放队列与右侧临时收纳箱抽屉严格同步该文件夹排序，且不会覆盖主程序保存的全局默认排序设置。
+
+---
+
 ## [v5.6] 2026-12-30 23:45
 ### 播放器 UI 轻量化重构（方案 A：去重 + 统一播放工具箱）
 - **精简右侧互动栏**（[index.html](file:///G:/secert/VideoBox/templates/index.html)、[app.css](file:///G:/secert/VideoBox/static/css/app.css)）：
