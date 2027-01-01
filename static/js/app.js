@@ -5125,6 +5125,22 @@
     saveCurrentProgress(false);
     if (state.playerOpen) closePlayer();
   };
+  window.__vbEnsureOpenVideo = (targetVid) => {
+    if (!targetVid) return;
+    if (state.playerOpen && state.currentVideo && state.currentVideo.id === targetVid) {
+      return;
+    }
+    if (state.queue && state.queue.length) {
+      const idx = state.queue.findIndex((v) => v.id === targetVid);
+      if (idx >= 0) {
+        if (!state.playerOpen) {
+          openPlayer(state.playingBoxId || "__temp_dir__", state.queue, idx, { externalSession: true });
+        } else {
+          playIndex(idx);
+        }
+      }
+    }
+  };
 
   const BOOT_STARTED_AT = performance.now();
 

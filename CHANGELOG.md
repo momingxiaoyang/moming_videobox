@@ -4,6 +4,15 @@
 
 ---
 
+## [v5.6.2] 2027-01-01 02:35
+### 修复连续多次点击同一个视频时弹出多个重复窗口的问题
+- **同一视频窗口去重与置前聚焦**（[app.py](file:///G:/secert/VideoBox/app.py)、[app.js](file:///G:/secert/VideoBox/static/js/app.js)）：
+  - 新增按视频 ID 追踪已打开/正在创建的临时播放副窗口（`_secondary_by_video` 与 `_secondary_spawning_vids`）：当首次点击还在加载期间再次双击同一视频，或该视频对应窗口已经打开时，不再重复创建第二个窗口，而是直接将已有窗口置前激活；不同视频仍可各自独立打开。
+- **修复冷启动并发互斥锁竞态**（[app.py](file:///G:/secert/VideoBox/app.py)）：
+  - 为 `_acquire_startup_mutex` / `_release_startup_mutex` 补全 `WaitForSingleObject` 与 `ReleaseMutex`，防止应用尚未启动时连续点击同一视频同时拉起两个独立后端进程。
+
+---
+
 ## [v5.6.1] 2026-12-31 00:30
 ### 外部打开单个视频时自动同步 Windows 文件夹的当前排序顺序
 - **读取打开文件夹的实时排序列与升降序**（[window_host.py](file:///G:/secert/VideoBox/window_host.py)、[storage.py](file:///G:/secert/VideoBox/storage.py)）：

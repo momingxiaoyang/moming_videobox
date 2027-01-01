@@ -47,7 +47,7 @@ from mobile_bridge import (
     list_pc_directory,
     make_qr_png_bytes,
 )
-from storage import LibraryStore, sort_videos
+from storage import LibraryStore, make_video_id, resolve_portable_path, sort_videos
 from window_host import (
     apply_frameless_chrome as _apply_frameless_chrome,
     apply_window_icon as _apply_window_icon,
@@ -121,6 +121,8 @@ _mini_spawn_count = 0
 _secondary_windows = {}
 _secondary_windows_lock = threading.Lock()
 _secondary_spawn_count = 0
+_secondary_by_video = {}
+_secondary_spawning_vids = set()
 _open_lock = threading.Lock()
 _open_seq = 0
 _open_payload = None
@@ -143,6 +145,95 @@ def _resolve_window(win_id: str = ""):
         if w is not None:
             return w
     return _main_window
+
+
+def _focus_existing_secondary_window(target_vid: str, switch_if_needed: bool = False) -> bool:
+    entry = None
+    with _secondary_windows_lock:
+        cand = _secondary_by_video.get(target_vid)
+        if cand and cand.get("win_id") in _secondary_windows:
+            entry = dict(cand)
+    if not entry or entry.get("win") is None:
+        return False
+    w = entry["win"]
+
+    def _do_focus():
+        _win_focus_main(w)
+        if switch_if_needed:
+            try:
+                w.evaluate_js(f"window.__vbEnsureOpenVideo && window.__vbEnsureOpenVideo({json.dumps(target_vid)})")
+            except Exception:
+                pass
+
+    threading.Thread(target=_do_focus, daemon=True).start()
+    return True
+
+
+def _claim_or_focus_secondary_slot(file_path: str):
+    abs_file = resolve_portable_path(file_path)
+    if not abs_file or not os.path.isfile(abs_file):
+        raise FileNotFoundError(f"视频文件不存在: {file_path}")
+    vid = make_video_id(abs_file)
+    now = time.monotonic()
+
+    existing_entry = None
+    with _secondary_windows_lock:
+        cand = _secondary_by_video.get(vid)
+        if cand and cand.get("win_id") in _secondary_windows:
+            existing_entry = dict(cand)
+        elif vid in _secondary_spawning_vids:
+            return "spawning", vid
+        else:
+            _secondary_spawning_vids.add(vid)
+            return "spawn", vid
+
+    if existing_entry:
+        is_recent_dup = (now - float(existing_entry.get("opened_at") or 0.0)) < 4.0
+        _focus_existing_secondary_window(vid, switch_if_needed=not is_recent_dup)
+    return "focused", vid
+
+
+def _open_secondary_for_path(file_path: str, spawn_async: bool = True) -> dict:
+    status, target_vid = _claim_or_focus_secondary_slot(file_path)
+    if status != "spawn":
+        if status == "spawning":
+            def _wait_focus():
+                for _ in range(25):
+                    if _focus_existing_secondary_window(target_vid, switch_if_needed=False):
+                        return
+                    time.sleep(0.1)
+
+            threading.Thread(target=_wait_focus, daemon=True).start()
+        return {
+            "ok": True,
+            "deduped": True,
+            "target_video_id": target_vid,
+            "spawned": False,
+        }
+    try:
+        payload = _queue_open_file(file_path, notify_existing_main=False)
+        if _server_url:
+            if spawn_async:
+                threading.Thread(target=_spawn_secondary_window, args=(payload,), daemon=True).start()
+            else:
+                _spawn_secondary_window(payload)
+            spawned = True
+        else:
+            with _secondary_windows_lock:
+                _secondary_spawning_vids.discard(target_vid)
+            spawned = False
+        return {
+            "ok": True,
+            "deduped": False,
+            "seq": payload["seq"],
+            "target_video_id": payload["target_video_id"],
+            "count": len(payload["videos"]),
+            "spawned": spawned,
+        }
+    except Exception:
+        with _secondary_windows_lock:
+            _secondary_spawning_vids.discard(target_vid)
+        raise
 
 
 def _queue_open_file(file_path: str, notify_existing_main: bool = False) -> dict:
@@ -1615,15 +1706,15 @@ def api_open_file():
         return jsonify({"error": "缺少文件路径"}), 400
     spawn_win = bool(data.get("spawn_window", True))
     try:
-        payload = _queue_open_file(file_path, notify_existing_main=not spawn_win)
-        if spawn_win and _server_url:
-            threading.Thread(target=_spawn_secondary_window, args=(payload,), daemon=True).start()
+        if spawn_win:
+            return jsonify(_open_secondary_for_path(file_path, spawn_async=True))
+        payload = _queue_open_file(file_path, notify_existing_main=True)
         return jsonify({
             "ok": True,
             "seq": payload["seq"],
             "target_video_id": payload["target_video_id"],
             "count": len(payload["videos"]),
-            "spawned": spawn_win,
+            "spawned": False,
         })
     except FileNotFoundError as exc:
         return jsonify({"error": str(exc)}), 404
@@ -2089,8 +2180,10 @@ def _handle_dropped_paths(paths, target_win_id: str = "main") -> None:
                 if (target_win_id or "main") == "main" and _main_window is not None:
                     _queue_open_file(p, notify_existing_main=True)
                 else:
-                    payload = _queue_open_file(p, notify_existing_main=False)
-                    _spawn_secondary_window(payload)
+                    try:
+                        _open_secondary_for_path(p, spawn_async=False)
+                    except FileNotFoundError:
+                        pass
                 return
         elif os.path.isdir(p):
             first_vid = None
@@ -2106,8 +2199,10 @@ def _handle_dropped_paths(paths, target_win_id: str = "main") -> None:
                 if (target_win_id or "main") == "main" and _main_window is not None:
                     _queue_open_file(first_vid, notify_existing_main=True)
                 else:
-                    payload = _queue_open_file(first_vid, notify_existing_main=False)
-                    _spawn_secondary_window(payload)
+                    try:
+                        _open_secondary_for_path(first_vid, spawn_async=False)
+                    except FileNotFoundError:
+                        pass
                 return
             _notify_js_toast("该文件夹内暂未检测到视频文件")
             return
@@ -2289,25 +2384,38 @@ def _spawn_secondary_window(payload: dict):
     target_vid = payload.get("target_video_id") or ""
     box_name = payload.get("box_name") or "临时文件夹"
 
-    with _secondary_windows_lock:
-        _secondary_spawn_count += 1
-        idx = (_secondary_spawn_count - 1) % 6
+    try:
+        with _secondary_windows_lock:
+            _secondary_spawn_count += 1
+            idx = (_secondary_spawn_count - 1) % 6
 
-    w = webview.create_window(
-        title=f"▶ {box_name} · VideoBox 临时播放",
-        url=f"{_server_url}/?mode=external&ext_seq={seq}&win_id={win_id}",
-        width=1240,
-        height=780,
-        x=90 + idx * 36 if _secondary_spawn_count > 1 else None,
-        y=60 + idx * 30 if _secondary_spawn_count > 1 else None,
-        min_size=(760, 500),
-        frameless=IS_WINDOWS,
-        easy_drag=False,
-        shadow=IS_WINDOWS,
-        background_color="#000000",
-    )
-    with _secondary_windows_lock:
-        _secondary_windows[win_id] = w
+        w = webview.create_window(
+            title=f"▶ {box_name} · VideoBox 临时播放",
+            url=f"{_server_url}/?mode=external&ext_seq={seq}&win_id={win_id}",
+            width=1240,
+            height=780,
+            x=90 + idx * 36 if _secondary_spawn_count > 1 else None,
+            y=60 + idx * 30 if _secondary_spawn_count > 1 else None,
+            min_size=(760, 500),
+            frameless=IS_WINDOWS,
+            easy_drag=False,
+            shadow=IS_WINDOWS,
+            background_color="#000000",
+        )
+        with _secondary_windows_lock:
+            _secondary_windows[win_id] = w
+            if target_vid:
+                _secondary_by_video[target_vid] = {
+                    "win": w,
+                    "win_id": win_id,
+                    "opened_at": time.monotonic(),
+                }
+                _secondary_spawning_vids.discard(target_vid)
+    except Exception:
+        if target_vid:
+            with _secondary_windows_lock:
+                _secondary_spawning_vids.discard(target_vid)
+        raise
 
     w.events.before_show += lambda: _apply_frameless_chrome(w, is_main=False)
     sec_host = (
@@ -2330,6 +2438,9 @@ def _spawn_secondary_window(payload: dict):
         mpv_registry.remove_host(win_id)
         with _secondary_windows_lock:
             _secondary_windows.pop(win_id, None)
+            stale_vids = [k for k, info in _secondary_by_video.items() if info.get("win_id") == win_id]
+            for k in stale_vids:
+                _secondary_by_video.pop(k, None)
         with _open_lock:
             _open_payloads_by_seq.pop(seq, None)
         _maybe_shutdown_if_no_windows()
@@ -2345,8 +2456,16 @@ def _acquire_startup_mutex():
         return None
     try:
         import ctypes
-        h = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\VideoBox_Starting_Lock")
-        return h or None
+        k32 = ctypes.windll.kernel32
+        h = k32.CreateMutexW(None, False, "Local\\VideoBox_Starting_Lock")
+        if not h:
+            return None
+        # Properly serialize simultaneous cold starts so the 2nd launch waits & forwards cleanly
+        wait_rc = k32.WaitForSingleObject(h, 8000)
+        if wait_rc in (0, 0x80):
+            return h
+        k32.CloseHandle(h)
+        return None
     except Exception:
         return None
 
@@ -2356,7 +2475,12 @@ def _release_startup_mutex(handle) -> None:
         return
     try:
         import ctypes
-        ctypes.windll.kernel32.CloseHandle(handle)
+        k32 = ctypes.windll.kernel32
+        try:
+            k32.ReleaseMutex(handle)
+        except Exception:
+            pass
+        k32.CloseHandle(handle)
     except Exception:
         pass
 
@@ -2380,6 +2504,10 @@ def main() -> None:
     if target_file:
         try:
             init_payload = _queue_open_file(target_file, notify_existing_main=False)
+            init_vid = init_payload.get("target_video_id") if init_payload else ""
+            if init_vid:
+                with _secondary_windows_lock:
+                    _secondary_spawning_vids.add(init_vid)
         except FileNotFoundError:
             init_payload = None
 
